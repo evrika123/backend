@@ -7,20 +7,115 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model Facility {
+  id          String       @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  name        String       @db.VarChar(100)
+  type        String       @db.VarChar(20)
+  maxCapacity Int          @default(1) @map("max_capacity")
+  isExclusive Boolean      @default(true) @map("is_exclusive")
+  createdAt   DateTime?    @default(now()) @map("created_at") @db.Timestamptz(6)
+  time_slots  time_slots[]
+
+  @@map("facilities")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model academic_blocks {
+  id           String     @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  professor_id String     @db.Uuid
+  slot_id      String     @db.Uuid
+  course_name  String     @db.VarChar(100)
+  start_date   DateTime   @db.Date
+  end_date     DateTime   @db.Date
+  users        users      @relation(fields: [professor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  time_slots   time_slots @relation(fields: [slot_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([slot_id, start_date, end_date], map: "idx_academic_active")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model bookings {
+  id           String     @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  user_id      String     @db.Uuid
+  slot_id      String     @db.Uuid
+  booking_date DateTime   @db.Date
+  status       String     @default("CONFIRMED") @db.VarChar(20)
+  pin_code     String     @db.VarChar(4)
+  check_in_at  DateTime?  @db.Timestamptz(6)
+  created_at   DateTime?  @default(now()) @db.Timestamptz(6)
+  time_slots   time_slots @relation(fields: [slot_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users        users      @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  penalties    penalties?
+
+  @@unique([user_id, slot_id, booking_date], map: "uq_user_slot_booking")
+  @@index([slot_id, booking_date, status], map: "idx_bookings_slot_lookup")
+}
+
+model penalties {
+  id          String    @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  user_id     String    @db.Uuid
+  booking_id  String    @unique @db.Uuid
+  strike_date DateTime? @default(now()) @db.Timestamptz(6)
+  expires_at  DateTime  @db.Timestamptz(6)
+  reason      String    @default("Lipsa check-in receptie in primele 15 minute") @db.VarChar(255)
+  bookings    bookings  @relation(fields: [booking_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users       users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([user_id, expires_at], map: "idx_penalties_active")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model time_slots {
+  id               String             @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  facility_id      String             @db.Uuid
+  day_of_week      Int
+  start_time       DateTime           @db.Time(6)
+  end_time         DateTime           @db.Time(6)
+  academic_blocks  academic_blocks[]
+  bookings         bookings[]
+  facilities       Facility           @relation(fields: [facility_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  waitlist_entries waitlist_entries[]
+
+  @@unique([facility_id, day_of_week, start_time], map: "uq_facility_slot")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model users {
+  id                  String             @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  email               String             @unique @db.VarChar(100)
+  password_hash       String             @db.VarChar(255)
+  full_name           String             @db.VarChar(100)
+  role                String             @db.VarChar(20)
+  registration_number String?            @db.VarChar(20)
+  department          String?            @db.VarChar(100)
+  academic_rank       String?            @db.VarChar(50)
+  is_suspended_until  DateTime?          @db.Timestamptz(6)
+  created_at          DateTime?          @default(now()) @db.Timestamptz(6)
+  academic_blocks     academic_blocks[]
+  bookings            bookings[]
+  penalties           penalties[]
+  waitlist_entries    waitlist_entries[]
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model waitlist_entries {
+  id           String     @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  user_id      String     @db.Uuid
+  slot_id      String     @db.Uuid
+  booking_date DateTime   @db.Date
+  position     Int
+  status       String     @default("WAITING") @db.VarChar(20)
+  created_at   DateTime?  @default(now()) @db.Timestamptz(6)
+  time_slots   time_slots @relation(fields: [slot_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users        users      @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([user_id, slot_id, booking_date], map: "uq_user_slot_waitlist")
+  @@index([slot_id, booking_date, position], map: "idx_waitlist_order")
+}
+
 enum FacilityType {
   FOOTBALL
   TENNIS
   POOL
   FITNESS
-}
-
-model Facility {
-  id          String       @id @default(uuid()) @db.Uuid
-  name        String       @db.VarChar(100)
-  type        FacilityType
-  maxCapacity Int          @default(1) @map("max_capacity")
-  isExclusive Boolean      @default(true) @map("is_exclusive")
-  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz
-
-  @@map("facilities")
 }
