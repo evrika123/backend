@@ -1,0 +1,26 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum FacilityType {
+  FOOTBALL
+  TENNIS
+  POOL
+  FITNESS
+}
+
+model Facility {
+  id          String       @id @default(uuid()) @db.Uuid
+  name        String       @db.VarChar(100)
+  type        FacilityType
+  maxCapacity Int          @default(1) @map("max_capacity")
+  isExclusive Boolean      @default(true) @map("is_exclusive")
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("facilities")
+}
