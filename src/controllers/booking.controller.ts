@@ -1,343 +1,288 @@
+import { Prisma } from '@prisma/client';
 import { Request, Response } from 'express';
 import { prisma } from '../config/db';
+import {
+  BookingServiceError,
+  cancelBooking,
+  createBooking,
+  joinWaitlist,
+  lockRecurringSlot,
+  parseBookingDate,
+} from '../services/booking.service';
+import { checkInByPin } from '../services/checkin.service';
+import { markNoShow } from '../services/penalty.service';
 
-const getDayOfWeek = (dayIndex: number): number => dayIndex + 1;
+const formatHour = (time: Date): string => time.toISOString().slice(11, 16);
+const formatDate = (date: Date): string => date.toISOString().slice(0, 10);
 
-const formatHour = (date: Date): string => {
-  return date.toISOString().substring(11, 16);
+const sendError = (res: Response, error: unknown, context: string): Response => {
+  if (error instanceof BookingServiceError) {
+    return res.status(error.statusCode).json({ error: error.message });
+  }
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+    return res.status(409).json({ error: 'Există deja o rezervare pentru acest interval.' });
+  }
+  console.error(`${context}:`, error);
+  return res.status(500).json({ error: 'A apărut o eroare internă.' });
 };
 
-const parseSlotTime = (hour: string): Date => {
-  const clean = hour.length === 5 ? `${hour}:00` : hour;
-  return new Date(`1970-01-01T${clean}.000Z`);
-};
+const mapBooking = (booking: {
+  id: string;
+  user_id: string;
+  booking_date: Date;
+  status: string;
+  pin_code: string;
+  check_in_at: Date | null;
+  created_at: Date | null;
+  users: { full_name: string };
+  time_slots: {
+    day_of_week: number;
+    start_time: Date;
+    facilities: { id: string; name: string };
+  };
+}) => ({
+  id: booking.id,
+  userId: booking.user_id,
+  userName: booking.users.full_name,
+  facilityId: booking.time_slots.facilities.id,
+  facilityName: booking.time_slots.facilities.name,
+  dayIndex: booking.time_slots.day_of_week - 1,
+  hour: formatHour(booking.time_slots.start_time),
+  bookingDate: formatDate(booking.booking_date),
+  status: booking.status,
+  pinCode: booking.pin_code,
+  checkInAt: booking.check_in_at?.toISOString() ?? null,
+  createdAt: booking.created_at?.toISOString() ?? null,
+});
 
-// 1. GET ALL BOOKINGS
-export const getBookings = async (_req: Request, res: Response): Promise<Response> => {
+export const getBookings = async (req: Request, res: Response): Promise<Response> => {
   try {
+    const userId = req.user?.role === 'ADMIN' ? undefined : req.user?.id;
     const list = await prisma.bookings.findMany({
+      where: userId ? { user_id: userId } : undefined,
       include: {
-        users: { select: { id: true, full_name: true } },
+        users: { select: { full_name: true } },
         time_slots: {
-          include: {
-            facilities: { select: { id: true, name: true } },
-          },
+          include: { facilities: { select: { id: true, name: true } } },
         },
       },
-      orderBy: { created_at: 'desc' },
+      orderBy: [{ booking_date: 'desc' }, { created_at: 'desc' }],
     });
-
-    const mapped = list.map((b) => ({
-      id: b.id,
-      userId: b.user_id,
-      userName: b.users.full_name,
-      facilityId: b.time_slots.facilities.id,
-      facilityName: b.time_slots.facilities.name,
-      dayIndex: b.time_slots.day_of_week - 1,
-      hour: formatHour(b.time_slots.start_time),
-      status: b.status,
-      pinCode: b.pin_code,
-      createdAt: b.created_at?.toISOString() || new Date().toISOString(),
-    }));
-
-    return res.status(200).json(mapped);
+    return res.status(200).json(list.map(mapBooking));
   } catch (error) {
-    console.error('Eroare getBookings:', error);
-    return res.status(500).json({ error: 'Eroare la preluarea rezervărilor din Supabase.' });
+    return sendError(res, error, 'Eroare getBookings');
   }
 };
 
-// 2. GET ALL ACADEMIC BLOCKS
 export const getAcademicBlocks = async (_req: Request, res: Response): Promise<Response> => {
   try {
     const list = await prisma.academic_blocks.findMany({
       include: {
         users: { select: { full_name: true } },
         time_slots: {
-          include: {
-            facilities: { select: { id: true, name: true } },
-          },
+          include: { facilities: { select: { id: true, name: true } } },
         },
       },
       orderBy: { start_date: 'asc' },
     });
-
-    const mapped = list.map((ab) => ({
-      id: ab.id,
-      professorName: ab.users.full_name,
-      facilityId: ab.time_slots.facilities.id,
-      dayIndex: ab.time_slots.day_of_week - 1,
-      hour: formatHour(ab.time_slots.start_time),
-      courseName: ab.course_name,
-      startDate: ab.start_date.toISOString().split('T')[0],
-      endDate: ab.end_date.toISOString().split('T')[0],
-    }));
-
-    return res.status(200).json(mapped);
+    return res.status(200).json(list.map((block) => ({
+      id: block.id,
+      professorName: block.users.full_name,
+      facilityId: block.time_slots.facilities.id,
+      dayIndex: block.time_slots.day_of_week - 1,
+      hour: formatHour(block.time_slots.start_time),
+      courseName: block.course_name,
+      startDate: formatDate(block.start_date),
+      endDate: formatDate(block.end_date),
+    })));
   } catch (error) {
-    console.error('Eroare getAcademicBlocks:', error);
-    return res.status(500).json({ error: 'Eroare la preluarea blocajelor didactice.' });
+    return sendError(res, error, 'Eroare getAcademicBlocks');
   }
 };
 
-// 3. GET ALL WAITLIST ENTRIES
-export const getWaitlist = async (_req: Request, res: Response): Promise<Response> => {
+export const getWaitlist = async (req: Request, res: Response): Promise<Response> => {
   try {
     const list = await prisma.waitlist_entries.findMany({
+      where: req.user?.role === 'ADMIN' ? undefined : { user_id: req.user?.id },
       include: {
         users: { select: { full_name: true } },
         time_slots: {
-          include: {
-            facilities: { select: { id: true, name: true } },
-          },
+          include: { facilities: { select: { id: true, name: true } } },
         },
       },
-      orderBy: { position: 'asc' },
+      orderBy: [{ booking_date: 'asc' }, { position: 'asc' }],
     });
-
-    const mapped = list.map((w) => ({
-      id: w.id,
-      userId: w.user_id,
-      userName: w.users.full_name,
-      facilityId: w.time_slots.facilities.id,
-      facilityName: w.time_slots.facilities.name,
-      dayIndex: w.time_slots.day_of_week - 1,
-      hour: formatHour(w.time_slots.start_time),
-      position: w.position,
-      status: w.status,
-    }));
-
-    return res.status(200).json(mapped);
+    return res.status(200).json(list.map((entry) => ({
+      id: entry.id,
+      userId: entry.user_id,
+      userName: entry.users.full_name,
+      facilityId: entry.time_slots.facilities.id,
+      facilityName: entry.time_slots.facilities.name,
+      dayIndex: entry.time_slots.day_of_week - 1,
+      hour: formatHour(entry.time_slots.start_time),
+      bookingDate: formatDate(entry.booking_date),
+      position: entry.position,
+      status: entry.status,
+    })));
   } catch (error) {
-    console.error('Eroare getWaitlist:', error);
-    return res.status(500).json({ error: 'Eroare la preluarea listelor de așteptare.' });
+    return sendError(res, error, 'Eroare getWaitlist');
   }
 };
 
-// 4. GET ALL PENALTIES
-export const getPenalties = async (_req: Request, res: Response): Promise<Response> => {
+export const getPenalties = async (req: Request, res: Response): Promise<Response> => {
   try {
     const list = await prisma.penalties.findMany({
+      where: {
+        expires_at: { gt: new Date() },
+        ...(req.user?.role === 'ADMIN' ? {} : { user_id: req.user?.id }),
+      },
       orderBy: { strike_date: 'desc' },
     });
-
-    const mapped = list.map((p) => ({
-      id: p.id,
-      userId: p.user_id,
-      bookingId: p.booking_id,
-      reason: p.reason,
-      createdAt: p.strike_date?.toISOString() || new Date().toISOString(),
-    }));
-
-    return res.status(200).json(mapped);
+    return res.status(200).json(list.map((penalty) => ({
+      id: penalty.id,
+      userId: penalty.user_id,
+      bookingId: penalty.booking_id,
+      reason: penalty.reason,
+      createdAt: penalty.strike_date?.toISOString() ?? null,
+      expiresAt: penalty.expires_at.toISOString(),
+    })));
   } catch (error) {
-    console.error('Eroare getPenalties:', error);
-    return res.status(500).json({ error: 'Eroare la preluarea penalizărilor.' });
+    return sendError(res, error, 'Eroare getPenalties');
   }
 };
 
-// 5. CREATE BOOKING
-export const createBooking = async (req: Request, res: Response): Promise<Response> => {
+export const createBookingController = async (req: Request, res: Response): Promise<Response> => {
   try {
-    const { userId, facilityId, dayIndex, hour } = req.body;
-    if (!userId || !facilityId || dayIndex === undefined || !hour) {
-      return res.status(400).json({ error: 'Date incomplete pentru rezervare.' });
-    }
-
-    const dayOfWeek = getDayOfWeek(dayIndex);
-    const slotTime = parseSlotTime(hour);
-
-    const slot = await prisma.time_slots.findFirst({
-      where: {
-        facility_id: facilityId,
-        day_of_week: dayOfWeek,
-        start_time: slotTime,
-      },
-    });
-
-    if (!slot) {
-      return res.status(404).json({ error: 'Slotul orar nu există.' });
-    }
-
-    const pinCode = String(Math.floor(1000 + Math.random() * 9000));
-    const now = new Date();
-
-    const newBooking = await prisma.bookings.create({
-      data: {
-        user_id: userId,
-        slot_id: slot.id,
-        booking_date: now,
-        status: 'CONFIRMED',
-        pin_code: pinCode,
-      },
-      include: {
-        users: { select: { full_name: true } },
-        time_slots: {
-          include: {
-            facilities: { select: { id: true, name: true } },
-          },
-        },
-      },
-    });
-
-    return res.status(201).json({
-      id: newBooking.id,
-      userId: newBooking.user_id,
-      userName: newBooking.users.full_name,
-      facilityId: newBooking.time_slots.facilities.id,
-      facilityName: newBooking.time_slots.facilities.name,
-      dayIndex,
-      hour,
-      status: newBooking.status,
-      pinCode: newBooking.pin_code,
-      createdAt: newBooking.created_at?.toISOString() || now.toISOString(),
-    });
+    if (!req.user) return res.status(401).json({ error: 'Autentificare necesară.' });
+    const input = req.body as {
+      facilityId: unknown;
+      dayIndex: unknown;
+      hour: unknown;
+      bookingDate: unknown;
+    };
+    const booking = await createBooking(req.user, input);
+    return res.status(201).json(mapBooking(booking));
   } catch (error) {
-    console.error('Eroare createBooking:', error);
-    return res.status(500).json({ error: 'Eroare la crearea rezervării.' });
+    return sendError(res, error, 'Eroare createBooking');
   }
 };
 
-// 6. CHECK-IN PIN
+export const joinWaitlistController = async (req: Request, res: Response): Promise<Response> => {
+  try {
+    if (!req.user) return res.status(401).json({ error: 'Autentificare necesară.' });
+    const input = req.body as {
+      facilityId: unknown;
+      dayIndex: unknown;
+      hour: unknown;
+      bookingDate: unknown;
+    };
+    const entry = await joinWaitlist(req.user, input);
+    return res.status(201).json({ id: entry.id, position: entry.position, status: entry.status });
+  } catch (error) {
+    return sendError(res, error, 'Eroare joinWaitlist');
+  }
+};
+
 export const checkInWithPin = async (req: Request, res: Response): Promise<Response> => {
   try {
-    const { pinCode } = req.body;
-    if (!pinCode) return res.status(400).json({ error: 'Codul PIN este obligatoriu.' });
-
-    const target = await prisma.bookings.findFirst({
-      where: {
-        pin_code: String(pinCode).trim(),
-        status: 'CONFIRMED',
-      },
-      include: {
-        users: { select: { full_name: true } },
-        time_slots: {
-          include: {
-            facilities: { select: { id: true, name: true } },
-          },
-        },
-      },
-    });
-
-    if (!target) {
-      return res.status(404).json({ error: 'Cod PIN invalid sau rezervare deja validată.' });
+    const { pinCode } = req.body as { pinCode?: unknown };
+    if (typeof pinCode !== 'string' || !/^\d{4}$/.test(pinCode)) {
+      return res.status(400).json({ error: 'Codul PIN trebuie să conțină exact patru cifre.' });
     }
-
-    const updated = await prisma.bookings.update({
-      where: { id: target.id },
-      data: {
-        status: 'CHECKED_IN',
-        check_in_at: new Date(),
-      },
-    });
-
-    return res.status(200).json({
-      id: updated.id,
-      userId: target.user_id,
-      userName: target.users.full_name,
-      facilityId: target.time_slots.facilities.id,
-      facilityName: target.time_slots.facilities.name,
-      dayIndex: target.time_slots.day_of_week - 1,
-      hour: formatHour(target.time_slots.start_time),
-      status: updated.status,
-      pinCode: updated.pin_code,
-      createdAt: updated.created_at?.toISOString(),
-    });
+    return res.status(200).json(mapBooking(await checkInByPin(pinCode)));
   } catch (error) {
-    console.error('Eroare checkInWithPin:', error);
-    return res.status(500).json({ error: 'Eroare la validarea PIN-ului.' });
+    return sendError(res, error, 'Eroare checkInWithPin');
   }
 };
 
-// 7. TRIGGER NO-SHOW
 export const triggerNoShow = async (req: Request, res: Response): Promise<Response> => {
   try {
-    const { id } = req.params;
-    const booking = await prisma.bookings.findUnique({ where: { id } });
-    if (!booking) return res.status(404).json({ error: 'Rezervarea nu există.' });
-
-    await prisma.bookings.update({
-      where: { id },
-      data: { status: 'NO_SHOW' },
-    });
-
-    const now = new Date();
-    const expiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
-
-    await prisma.penalties.create({
-      data: {
-        user_id: booking.user_id,
-        booking_id: booking.id,
-        reason: 'Lipsă check-in la recepție în primele 15 minute',
-        strike_date: now,
-        expires_at: expiresAt,
-      },
-    });
-
-    return res.status(200).json({ success: true });
+    return res.status(200).json(await markNoShow(req.params.id));
   } catch (error) {
-    console.error('Eroare triggerNoShow:', error);
-    return res.status(500).json({ error: 'Eroare la marcarea no-show.' });
+    return sendError(res, error, 'Eroare triggerNoShow');
   }
 };
 
-// 8. CREATE ACADEMIC BLOCK
 export const createAcademicBlock = async (req: Request, res: Response): Promise<Response> => {
   try {
-    const { professorId, facilityId, dayIndex, hour, courseName, startDate, endDate } = req.body;
-    const dayOfWeek = getDayOfWeek(dayIndex);
-    const slotTime = parseSlotTime(hour);
-
+    if (!req.user) return res.status(401).json({ error: 'Autentificare necesară.' });
+    const user = req.user;
+    const { facilityId, dayIndex, hour, courseName, startDate, endDate } = req.body as {
+      facilityId?: unknown;
+      dayIndex?: unknown;
+      hour?: unknown;
+      courseName?: unknown;
+      startDate?: unknown;
+      endDate?: unknown;
+    };
+    if (
+      typeof facilityId !== 'string' ||
+      !Number.isInteger(dayIndex) ||
+      Number(dayIndex) < 0 ||
+      Number(dayIndex) > 6 ||
+      typeof hour !== 'string' ||
+      typeof courseName !== 'string' ||
+      !courseName.trim()
+    ) {
+      return res.status(400).json({ error: 'Date incomplete sau invalide pentru blocaj.' });
+    }
+    const from = parseBookingDate(startDate);
+    const through = parseBookingDate(endDate);
+    if (through < from) {
+      return res.status(400).json({ error: 'Data de sfârșit trebuie să fie cel puțin data de început.' });
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(hour)) {
+      return res.status(400).json({ error: 'Ora trebuie să fie în formatul HH:mm.' });
+    }
     const slot = await prisma.time_slots.findFirst({
       where: {
         facility_id: facilityId,
-        day_of_week: dayOfWeek,
-        start_time: slotTime,
+        day_of_week: Number(dayIndex) + 1,
+        start_time: new Date(`1970-01-01T${hour}:00.000Z`),
       },
     });
-
     if (!slot) return res.status(404).json({ error: 'Slotul orar nu există.' });
 
-    await prisma.academic_blocks.create({
-      data: {
-        professor_id: professorId,
-        slot_id: slot.id,
-        course_name: courseName,
-        start_date: new Date(startDate),
-        end_date: new Date(endDate),
-      },
+    const block = await prisma.$transaction(async (tx) => {
+      await lockRecurringSlot(tx, slot.id);
+      return tx.academic_blocks.create({
+        data: {
+          professor_id: user.id,
+          slot_id: slot.id,
+          course_name: courseName.trim(),
+          start_date: from,
+          end_date: through,
+        },
+      });
     });
-
-    return res.status(201).json({ success: true });
+    return res.status(201).json({ id: block.id });
   } catch (error) {
-    console.error('Eroare createAcademicBlock:', error);
-    return res.status(500).json({ error: 'Eroare la adăugarea blocajului didactic.' });
+    return sendError(res, error, 'Eroare createAcademicBlock');
   }
 };
 
-// 9. DELETE ACADEMIC BLOCK
 export const deleteAcademicBlock = async (req: Request, res: Response): Promise<Response> => {
   try {
-    const { id } = req.params;
-    await prisma.academic_blocks.delete({ where: { id } });
+    const existing = await prisma.academic_blocks.findUnique({ where: { id: req.params.id } });
+    if (!existing) return res.status(404).json({ error: 'Blocajul didactic nu există.' });
+    if (req.user?.role !== 'ADMIN' && existing.professor_id !== req.user?.id) {
+      return res.status(403).json({ error: 'Poți șterge doar propriile blocaje didactice.' });
+    }
+    await prisma.$transaction(async (tx) => {
+      await lockRecurringSlot(tx, existing.slot_id);
+      await tx.academic_blocks.delete({ where: { id: existing.id } });
+    });
     return res.status(204).send();
   } catch (error) {
-    console.error('Eroare deleteAcademicBlock:', error);
-    return res.status(500).json({ error: 'Eroare la ștergerea blocajului.' });
+    return sendError(res, error, 'Eroare deleteAcademicBlock');
   }
 };
 
-// 10. CANCEL BOOKING
-export const cancelBooking = async (req: Request, res: Response): Promise<Response> => {
+export const cancelBookingController = async (req: Request, res: Response): Promise<Response> => {
   try {
-    const { id } = req.params;
-    await prisma.bookings.update({
-      where: { id },
-      data: { status: 'CANCELLED_STUDENT' },
-    });
-    return res.status(200).json({ success: true });
+    if (!req.user) return res.status(401).json({ error: 'Autentificare necesară.' });
+    return res.status(200).json(await cancelBooking(req.params.id, req.user));
   } catch (error) {
-    console.error('Eroare cancelBooking:', error);
-    return res.status(500).json({ error: 'Eroare la anularea rezervării.' });
+    return sendError(res, error, 'Eroare cancelBooking');
   }
 };

@@ -1,11 +1,17 @@
+import 'dotenv/config';
 import express, { Application, Request, Response } from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
 import facilityRoutes from './routes/facility.routes';
 import authRoutes from './routes/auth.routes';
 import bookingRoutes from './routes/booking.routes';
+import { startAutoCancelJob } from './jobs/autoCancel.job';
 
-dotenv.config();
+if (!process.env.DATABASE_URL) {
+    throw new Error('DATABASE_URL is required for the Supabase PostgreSQL connection.');
+}
+if (!process.env.JWT_SECRET) {
+    throw new Error('JWT_SECRET is required to sign and verify authentication tokens.');
+}
 
 const app: Application = express();
 const PORT = process.env.PORT || 5000;
@@ -26,6 +32,7 @@ app.get('/health', (_req: Request, res: Response) => {
 
 // Pornire server
 app.listen(PORT, () => {
+    startAutoCancelJob();
     console.log(`[SERVER] Rulează pe http://localhost:${PORT}`);
     console.log(`[API] Endpoint facilități: http://localhost:${PORT}/api/v1/facilities`);
     console.log(`[API] Endpoint autentificare: http://localhost:${PORT}/api/v1/auth`);

@@ -1,33 +1,48 @@
 import { Router } from 'express';
 import {
-  getBookings,
-  getAcademicBlocks,
-  getWaitlist,
-  getPenalties,
-  createBooking,
+  cancelBookingController,
   checkInWithPin,
-  triggerNoShow,
   createAcademicBlock,
+  createBookingController,
   deleteAcademicBlock,
-  cancelBooking,
+  getAcademicBlocks,
+  getBookings,
+  getPenalties,
+  getWaitlist,
+  joinWaitlistController,
+  triggerNoShow,
 } from '../controllers/booking.controller';
+import { autoCancelSweep } from '../jobs/autoCancel.job';
+import { authenticateJwt, authorizeRoles } from '../middleware/auth.middleware';
 
 const router = Router();
 
-// Bookings
-router.get('/bookings', getBookings);
-router.post('/bookings', createBooking);
-router.post('/bookings/check-in', checkInWithPin);
-router.post('/bookings/:id/no-show', triggerNoShow);
-router.post('/bookings/:id/cancel', cancelBooking);
+router.get('/bookings/my', authenticateJwt, getBookings);
+router.get('/bookings', authenticateJwt, authorizeRoles('ADMIN'), getBookings);
+router.post('/bookings', authenticateJwt, authorizeRoles('STUDENT'), createBookingController);
+router.post('/bookings/check-in', authenticateJwt, authorizeRoles('ADMIN'), checkInWithPin);
+router.post('/bookings/:id/no-show', authenticateJwt, authorizeRoles('ADMIN'), triggerNoShow);
+router.patch('/bookings/:id/cancel', authenticateJwt, cancelBookingController);
+router.post('/bookings/:id/cancel', authenticateJwt, cancelBookingController);
+router.post('/bookings/auto-cancel-sweep', authenticateJwt, authorizeRoles('ADMIN'), autoCancelSweep);
 
-// Academic blocks
 router.get('/academic-blocks', getAcademicBlocks);
-router.post('/academic-blocks', createAcademicBlock);
-router.delete('/academic-blocks/:id', deleteAcademicBlock);
+router.post(
+  '/academic-blocks',
+  authenticateJwt,
+  authorizeRoles('PROFESSOR', 'ADMIN'),
+  createAcademicBlock,
+);
+router.delete(
+  '/academic-blocks/:id',
+  authenticateJwt,
+  authorizeRoles('PROFESSOR', 'ADMIN'),
+  deleteAcademicBlock,
+);
 
-// Waitlist & Penalties
-router.get('/waitlist', getWaitlist);
-router.get('/penalties', getPenalties);
+router.get('/waitlist/my', authenticateJwt, getWaitlist);
+router.get('/waitlist', authenticateJwt, authorizeRoles('ADMIN'), getWaitlist);
+router.post('/waitlist', authenticateJwt, authorizeRoles('STUDENT'), joinWaitlistController);
+router.get('/penalties', authenticateJwt, getPenalties);
 
 export default router;
