@@ -1,6 +1,12 @@
 import { Request, Response } from 'express';
-import crypto from 'crypto';
 import { prisma } from '../config/db';
+import { createAuthToken } from '../middleware/auth.middleware';
+
+const isInstitutionalEmailForRole = (email: string, role: string): boolean => {
+  const studentEmail = /^[^@\s]+@student\.usv\.ro$/i.test(email);
+  const staffEmail = /^[^@\s]+@usv\.ro$/i.test(email);
+  return role === 'STUDENT' ? studentEmail : (role === 'PROFESSOR' || role === 'ADMIN') && staffEmail;
+};
 
 export const getUsers = async (_req: Request, res: Response): Promise<Response> => {
   try {
@@ -36,20 +42,32 @@ export const getUsers = async (_req: Request, res: Response): Promise<Response> 
 
 export const login = async (req: Request, res: Response): Promise<Response> => {
   try {
-    const { email } = req.body;
-    if (!email) {
+    const body = req.body as { email?: unknown };
+    const { email } = body;
+    if (typeof email !== 'string' || !email.trim()) {
       return res.status(400).json({ error: 'Adresa de email este obligatorie' });
     }
 
-    const normalized = String(email).trim().toLowerCase();
+    const normalized = email.trim().toLowerCase();
+    if (
+      !/^[^@\s]+@student\.usv\.ro$/.test(normalized) &&
+      !/^[^@\s]+@usv\.ro$/.test(normalized)
+    ) {
+      return res.status(403).json({ error: 'Folosește o adresă instituțională USV validă.' });
+    }
+
     const user = await prisma.users.findUnique({
       where: { email: normalized },
     });
 
     if (!user) {
       return res.status(404).json({
-        error: `Utilizatorul cu emailul "${normalized}" nu a fost găsit în baza de date PostgreSQL.`,
+        error: 'Utilizatorul nu a fost găsit.',
       });
+    }
+
+    if (!isInstitutionalEmailForRole(user.email, user.role)) {
+      return res.status(403).json({ error: 'Domeniul adresei nu corespunde rolului contului.' });
     }
 
     if (user.is_suspended_until && new Date(user.is_suspended_until) > new Date()) {
@@ -58,10 +76,11 @@ export const login = async (req: Request, res: Response): Promise<Response> => {
       });
     }
 
-    const secret = process.env.JWT_SECRET || 'usv-default-secret';
-    const payload = JSON.stringify({ id: user.id, email: user.email, role: user.role, exp: Date.now() + 86400000 });
-    const signature = crypto.createHmac('sha256', secret).update(payload).digest('hex');
-    const token = `${Buffer.from(payload).toString('base64url')}.${signature}`;
+    if (user.role !== 'STUDENT' && user.role !== 'PROFESSOR' && user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Rolul contului nu este valid.' });
+    }
+
+    const token = createAuthToken({ id: user.id, email: user.email, role: user.role });
 
     return res.status(200).json({
       id: user.id,
