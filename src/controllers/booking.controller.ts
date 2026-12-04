@@ -5,9 +5,11 @@ import {
   BookingServiceError,
   cancelBooking,
   createBooking,
+  getCampusNowParts,
   joinWaitlist,
   lockRecurringSlot,
   parseBookingDate,
+  UUID_REGEX,
 } from '../services/booking.service';
 import { checkInByPin } from '../services/checkin.service';
 import { markNoShow } from '../services/penalty.service';
@@ -19,8 +21,13 @@ const sendError = (res: Response, error: unknown, context: string): Response => 
   if (error instanceof BookingServiceError) {
     return res.status(error.statusCode).json({ error: error.message });
   }
-  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-    return res.status(409).json({ error: 'Există deja o rezervare pentru acest interval.' });
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    if (error.code === 'P2002') {
+      return res.status(409).json({ error: 'Există deja o rezervare pentru acest interval.' });
+    }
+    if (error.code === 'P2023') {
+      return res.status(400).json({ error: 'Identificatorul furnizat nu este valid.' });
+    }
   }
   console.error(`${context}:`, error);
   return res.status(500).json({ error: 'A apărut o eroare internă.' });
@@ -87,8 +94,10 @@ export const getAcademicBlocks = async (_req: Request, res: Response): Promise<R
     });
     return res.status(200).json(list.map((block) => ({
       id: block.id,
+      professorId: block.professor_id,
       professorName: block.users.full_name,
       facilityId: block.time_slots.facilities.id,
+      facilityName: block.time_slots.facilities.name,
       dayIndex: block.time_slots.day_of_week - 1,
       hour: formatHour(block.time_slots.start_time),
       courseName: block.course_name,
@@ -217,6 +226,7 @@ export const createAcademicBlock = async (req: Request, res: Response): Promise<
     };
     if (
       typeof facilityId !== 'string' ||
+      !UUID_REGEX.test(facilityId) ||
       !Number.isInteger(dayIndex) ||
       Number(dayIndex) < 0 ||
       Number(dayIndex) > 6 ||
@@ -243,8 +253,43 @@ export const createAcademicBlock = async (req: Request, res: Response): Promise<
     });
     if (!slot) return res.status(404).json({ error: 'Slotul orar nu există.' });
 
+    const todayCampusDate = getCampusNowParts().todayUtcDate;
+    const effectiveFrom = from > todayCampusDate ? from : todayCampusDate;
+
     const block = await prisma.$transaction(async (tx) => {
       await lockRecurringSlot(tx, slot.id);
+
+      const overlapping = await tx.academic_blocks.findFirst({
+        where: {
+          slot_id: slot.id,
+          start_date: { lte: through },
+          end_date: { gte: from },
+        },
+        select: { id: true },
+      });
+      if (overlapping) {
+        throw new BookingServiceError('Există deja un blocaj didactic pentru acest interval în perioada selectată.', 409);
+      }
+
+      if (effectiveFrom <= through) {
+        await tx.bookings.updateMany({
+          where: {
+            slot_id: slot.id,
+            booking_date: { gte: effectiveFrom, lte: through },
+            status: 'CONFIRMED',
+          },
+          data: { status: 'CANCELLED_ADMIN' },
+        });
+        await tx.waitlist_entries.updateMany({
+          where: {
+            slot_id: slot.id,
+            booking_date: { gte: effectiveFrom, lte: through },
+            status: 'WAITING',
+          },
+          data: { status: 'EXPIRED' },
+        });
+      }
+
       return tx.academic_blocks.create({
         data: {
           professor_id: user.id,
@@ -254,7 +299,7 @@ export const createAcademicBlock = async (req: Request, res: Response): Promise<
           end_date: through,
         },
       });
-    });
+    }, { timeout: 15000 });
     return res.status(201).json({ id: block.id });
   } catch (error) {
     return sendError(res, error, 'Eroare createAcademicBlock');
@@ -263,6 +308,9 @@ export const createAcademicBlock = async (req: Request, res: Response): Promise<
 
 export const deleteAcademicBlock = async (req: Request, res: Response): Promise<Response> => {
   try {
+    if (!UUID_REGEX.test(req.params.id)) {
+      return res.status(400).json({ error: 'ID-ul blocajului nu este valid.' });
+    }
     const existing = await prisma.academic_blocks.findUnique({ where: { id: req.params.id } });
     if (!existing) return res.status(404).json({ error: 'Blocajul didactic nu există.' });
     if (req.user?.role !== 'ADMIN' && existing.professor_id !== req.user?.id) {
@@ -271,7 +319,7 @@ export const deleteAcademicBlock = async (req: Request, res: Response): Promise<
     await prisma.$transaction(async (tx) => {
       await lockRecurringSlot(tx, existing.slot_id);
       await tx.academic_blocks.delete({ where: { id: existing.id } });
-    });
+    }, { timeout: 15000 });
     return res.status(204).send();
   } catch (error) {
     return sendError(res, error, 'Eroare deleteAcademicBlock');

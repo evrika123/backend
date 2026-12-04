@@ -3,6 +3,7 @@ import {
     getFacilities,
     getFacilityById,
     getFacilitySlots,
+    getFacilityWeeklySlots,
     createFacility,
     updateFacility,
     deleteFacility,
@@ -12,6 +13,7 @@ import { authenticateJwt, authorizeRoles } from '../middleware/auth.middleware';
 const router = Router();
 
 router.get('/', getFacilities);
+router.get('/:id/weekly-slots', getFacilityWeeklySlots);
 router.get('/:id/slots', getFacilitySlots);
 router.get('/:id', getFacilityById);
 router.post('/', authenticateJwt, authorizeRoles('ADMIN'), createFacility);

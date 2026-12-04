@@ -1,8 +1,18 @@
 import { prisma } from '../config/db';
-import { BookingServiceError, lockBookingSlot, promoteWaitlist } from './booking.service';
+import {
+  BookingServiceError,
+  getCampusNowParts,
+  getSlotWallMs,
+  lockBookingSlot,
+  promoteWaitlist,
+  UUID_REGEX,
+} from './booking.service';
 
-export const markNoShow = async (bookingId: string) =>
-  prisma.$transaction(async (tx) => {
+export const markNoShow = async (bookingId: string) => {
+  if (!UUID_REGEX.test(bookingId)) {
+    throw new BookingServiceError('ID-ul rezervării nu este valid.', 400);
+  }
+  return prisma.$transaction(async (tx) => {
     let booking = await tx.bookings.findUnique({ where: { id: bookingId } });
     if (!booking) throw new BookingServiceError('Rezervarea nu există.', 404);
 
@@ -14,15 +24,14 @@ export const markNoShow = async (bookingId: string) =>
     }
 
     const now = new Date();
+    const campusNow = getCampusNowParts(now);
     const slot = await tx.time_slots.findUnique({
       where: { id: booking.slot_id },
       select: { start_time: true },
     });
     if (!slot) throw new BookingServiceError('Slotul rezervării nu mai există.', 404);
-    const startsAt = new Date(
-      `${booking.booking_date.toISOString().slice(0, 10)}T${slot.start_time.toISOString().slice(11, 19)}Z`,
-    );
-    if (now.getTime() < startsAt.getTime() + 15 * 60 * 1000) {
+    const startsWallMs = getSlotWallMs(booking.booking_date, slot.start_time);
+    if (campusNow.wallMs < startsWallMs + 15 * 60 * 1000) {
       throw new BookingServiceError('Rezervarea devine no-show după 15 minute de la începerea slotului.', 409);
     }
 
@@ -56,4 +65,5 @@ export const markNoShow = async (bookingId: string) =>
 
     await promoteWaitlist(tx, booking.slot_id, booking.booking_date);
     return { success: true };
-  });
+  }, { timeout: 15000 });
+};

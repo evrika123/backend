@@ -4,6 +4,42 @@ import { prisma } from '../config/db';
 import { AuthenticatedUser } from '../middleware/auth.middleware';
 
 const ACTIVE_BOOKING_STATUSES = ['CONFIRMED', 'CHECKED_IN'];
+export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const campusFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Bucharest',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
+export interface CampusNowParts {
+  dateStr: string;
+  timeStr: string;
+  todayUtcDate: Date;
+  wallMs: number;
+}
+
+export const getCampusNowParts = (now = new Date()): CampusNowParts => {
+  const parts = campusFormatter.formatToParts(now);
+  const get = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((p) => p.type === type)?.value ?? '00';
+  const dateStr = `${get('year')}-${get('month')}-${get('day')}`;
+  const timeStr = `${get('hour')}:${get('minute')}:${get('second')}`;
+  return {
+    dateStr,
+    timeStr,
+    todayUtcDate: new Date(`${dateStr}T00:00:00.000Z`),
+    wallMs: Date.parse(`${dateStr}T${timeStr}Z`),
+  };
+};
+
+export const getSlotWallMs = (bookingDate: Date, time: Date): number =>
+  Date.parse(`${bookingDate.toISOString().slice(0, 10)}T${time.toISOString().slice(11, 19)}Z`);
 
 export class BookingServiceError extends Error {
   constructor(
@@ -36,7 +72,7 @@ export const lockRecurringSlot = async (
   tx: Prisma.TransactionClient,
   slotId: string,
 ): Promise<void> => {
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`slot:${slotId}`}))`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`slot:${slotId}`}))`;
 };
 
 export const lockBookingSlot = async (
@@ -46,15 +82,19 @@ export const lockBookingSlot = async (
 ): Promise<void> => {
   await lockRecurringSlot(tx, slotId);
   const key = `${slotId}:${bookingDate.toISOString().slice(0, 10)}`;
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
 };
 
 const createUniquePin = async (tx: Prisma.TransactionClient): Promise<string> => {
-  await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('campus-booking-pin-generation'))`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('campus-booking-pin-generation'))`;
+  const activePins = await tx.bookings.findMany({
+    where: { status: 'CONFIRMED' },
+    select: { pin_code: true },
+  });
+  const used = new Set(activePins.map((b) => b.pin_code));
   for (let attempt = 0; attempt < 9000; attempt += 1) {
     const pin = String(randomInt(1000, 10000));
-    const exists = await tx.bookings.findFirst({ where: { pin_code: pin }, select: { id: true } });
-    if (!exists) return pin;
+    if (!used.has(pin)) return pin;
   }
   throw new BookingServiceError('Nu se poate genera un PIN disponibil.', 500);
 };
@@ -91,6 +131,28 @@ export const promoteWaitlist = async (
   });
   if (!slot) return;
 
+  const now = new Date();
+  const campusNow = getCampusNowParts(now);
+  const slotStartWallMs = getSlotWallMs(bookingDate, slot.start_time);
+
+  // Nu promovăm din waitlist după ce slotul a început sau dacă slotul a fost blocat didactic
+  const activeBlock = await tx.academic_blocks.findFirst({
+    where: {
+      slot_id: slotId,
+      start_date: { lte: bookingDate },
+      end_date: { gte: bookingDate },
+    },
+    select: { id: true },
+  });
+
+  if (campusNow.wallMs >= slotStartWallMs || activeBlock) {
+    await tx.waitlist_entries.updateMany({
+      where: { slot_id: slotId, booking_date: bookingDate, status: 'WAITING' },
+      data: { status: 'EXPIRED' },
+    });
+    return;
+  }
+
   const capacity = slot.facilities.isExclusive ? 1 : slot.facilities.maxCapacity;
   while (true) {
     const occupied = await tx.bookings.count({
@@ -108,8 +170,8 @@ export const promoteWaitlist = async (
     });
     if (!next) return;
 
-    const now = new Date();
-    if (!(await isUserEligibleForPromotion(tx, next.user_id, now))) {
+    const currentNow = new Date();
+    if (!(await isUserEligibleForPromotion(tx, next.user_id, currentNow))) {
       await tx.waitlist_entries.update({
         where: { id: next.id },
         data: { status: 'EXPIRED' },
@@ -138,7 +200,12 @@ export const promoteWaitlist = async (
       if (priorBooking) {
         await tx.bookings.update({
           where: { id: priorBooking.id },
-          data: { status: 'CONFIRMED', pin_code: pin, check_in_at: null },
+          data: {
+            status: 'CONFIRMED',
+            pin_code: pin,
+            check_in_at: null,
+            created_at: currentNow,
+          },
         });
       } else {
         await tx.bookings.create({
@@ -172,8 +239,8 @@ export const createBooking = async (
   user: AuthenticatedUser,
   input: { facilityId: unknown; dayIndex: unknown; hour: unknown; bookingDate: unknown },
 ) => {
-  if (typeof input.facilityId !== 'string' || !input.facilityId) {
-    throw new BookingServiceError('Facilitatea este obligatorie.', 400);
+  if (typeof input.facilityId !== 'string' || !UUID_REGEX.test(input.facilityId)) {
+    throw new BookingServiceError('Facilitatea selectată nu este validă.', 400);
   }
   const facilityId = input.facilityId;
   if (!Number.isInteger(input.dayIndex) || Number(input.dayIndex) < 0 || Number(input.dayIndex) > 6) {
@@ -183,11 +250,16 @@ export const createBooking = async (
   const slotTime = parseHour(input.hour);
   const dayOfWeek = Number(input.dayIndex) + 1;
   const now = new Date();
+  const campusNow = getCampusNowParts(now);
+
   if ((bookingDate.getUTCDay() || 7) !== dayOfWeek) {
     throw new BookingServiceError('Data nu corespunde zilei săptămânii selectate.', 400);
   }
-  if (bookingDate < new Date(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`)) {
+  if (bookingDate < campusNow.todayUtcDate) {
     throw new BookingServiceError('Nu se pot crea rezervări pentru o dată trecută.', 400);
+  }
+  if (getSlotWallMs(bookingDate, slotTime) <= campusNow.wallMs) {
+    throw new BookingServiceError('Ora slotului a trecut deja.', 409);
   }
 
   return prisma.$transaction(async (tx) => {
@@ -200,12 +272,6 @@ export const createBooking = async (
       include: { facilities: true },
     });
     if (!slot) throw new BookingServiceError('Slotul orar nu există.', 404);
-    if (
-      bookingDate.toISOString().slice(0, 10) === now.toISOString().slice(0, 10) &&
-      slotTime.getTime() <= new Date(`1970-01-01T${now.toISOString().slice(11, 19)}Z`).getTime()
-    ) {
-      throw new BookingServiceError('Ora slotului a trecut deja.', 409);
-    }
 
     await lockBookingSlot(tx, slot.id, bookingDate);
     const dbUser = await tx.users.findUnique({
@@ -225,9 +291,9 @@ export const createBooking = async (
       tx.bookings.findUnique({
         where: {
           user_id_slot_id_booking_date: {
-          user_id: user.id,
-          slot_id: slot.id,
-          booking_date: bookingDate,
+            user_id: user.id,
+            slot_id: slot.id,
+            booking_date: bookingDate,
           },
         },
       }),
@@ -266,6 +332,7 @@ export const createBooking = async (
           status: 'CONFIRMED',
           pin_code: pin,
           check_in_at: null,
+          created_at: now,
         },
         include: {
           users: { select: { full_name: true } },
@@ -297,8 +364,8 @@ export const joinWaitlist = async (
   user: AuthenticatedUser,
   input: { facilityId: unknown; dayIndex: unknown; hour: unknown; bookingDate: unknown },
 ) => {
-  if (typeof input.facilityId !== 'string' || !input.facilityId) {
-    throw new BookingServiceError('Facilitatea este obligatorie.', 400);
+  if (typeof input.facilityId !== 'string' || !UUID_REGEX.test(input.facilityId)) {
+    throw new BookingServiceError('Facilitatea selectată nu este validă.', 400);
   }
   const facilityId = input.facilityId;
   if (!Number.isInteger(input.dayIndex) || Number(input.dayIndex) < 0 || Number(input.dayIndex) > 6) {
@@ -308,11 +375,16 @@ export const joinWaitlist = async (
   const dayOfWeek = Number(input.dayIndex) + 1;
   const slotTime = parseHour(input.hour);
   const now = new Date();
+  const campusNow = getCampusNowParts(now);
+
   if ((bookingDate.getUTCDay() || 7) !== dayOfWeek) {
     throw new BookingServiceError('Data nu corespunde zilei săptămânii selectate.', 400);
   }
-  if (bookingDate < new Date(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`)) {
+  if (bookingDate < campusNow.todayUtcDate) {
     throw new BookingServiceError('Nu se pot folosi date trecute.', 400);
+  }
+  if (getSlotWallMs(bookingDate, slotTime) <= campusNow.wallMs) {
+    throw new BookingServiceError('Ora slotului a trecut deja.', 409);
   }
 
   return prisma.$transaction(async (tx) => {
@@ -327,11 +399,12 @@ export const joinWaitlist = async (
     if (!slot) throw new BookingServiceError('Slotul orar nu există.', 404);
     await lockBookingSlot(tx, slot.id, bookingDate);
 
-    const [userRecord, block, existing, occupied, userHasBooking] = await Promise.all([
+    const [userRecord, activePenalties, block, existing, occupied, userHasBooking] = await Promise.all([
       tx.users.findUnique({
         where: { id: user.id },
         select: { is_suspended_until: true },
       }),
+      tx.penalties.count({ where: { user_id: user.id, expires_at: { gt: now } } }),
       tx.academic_blocks.findFirst({
         where: {
           slot_id: slot.id,
@@ -370,6 +443,9 @@ export const joinWaitlist = async (
     if (userRecord.is_suspended_until && userRecord.is_suspended_until > now) {
       throw new BookingServiceError('Contul este suspendat temporar.', 403);
     }
+    if (activePenalties >= 2) {
+      throw new BookingServiceError('Ai două penalizări active și nu te poți înscrie pe lista de așteptare.', 403);
+    }
     if (block) throw new BookingServiceError('Slotul este blocat pentru activități didactice.', 409);
     if (userHasBooking) throw new BookingServiceError('Ai deja o rezervare activă pentru acest slot.', 409);
     if (existing && existing.status === 'WAITING') {
@@ -378,12 +454,6 @@ export const joinWaitlist = async (
     const capacity = slot.facilities.isExclusive ? 1 : slot.facilities.maxCapacity;
     if (occupied < capacity) {
       throw new BookingServiceError('Slotul are locuri disponibile; creează o rezervare.', 409);
-    }
-    if (
-      bookingDate.toISOString().slice(0, 10) === now.toISOString().slice(0, 10) &&
-      slotTime.getTime() <= new Date(`1970-01-01T${now.toISOString().slice(11, 19)}Z`).getTime()
-    ) {
-      throw new BookingServiceError('Ora slotului a trecut deja.', 409);
     }
     const last = await tx.waitlist_entries.aggregate({
       where: { slot_id: slot.id, booking_date: bookingDate },
@@ -404,11 +474,14 @@ export const joinWaitlist = async (
         status: 'WAITING',
       },
     });
-  });
+  }, { timeout: 15000 });
 };
 
-export const cancelBooking = async (bookingId: string, user: AuthenticatedUser) =>
-  prisma.$transaction(async (tx) => {
+export const cancelBooking = async (bookingId: string, user: AuthenticatedUser) => {
+  if (!UUID_REGEX.test(bookingId)) {
+    throw new BookingServiceError('ID-ul rezervării nu este valid.', 400);
+  }
+  return prisma.$transaction(async (tx) => {
     let booking = await tx.bookings.findUnique({ where: { id: bookingId } });
     if (!booking) throw new BookingServiceError('Rezervarea nu există.', 404);
     if (user.role !== 'ADMIN' && booking.user_id !== user.id) {
@@ -426,5 +499,5 @@ export const cancelBooking = async (bookingId: string, user: AuthenticatedUser) 
     if (updated.count !== 1) throw new BookingServiceError('Rezervarea a fost deja procesată.', 409);
     await promoteWaitlist(tx, booking.slot_id, booking.booking_date);
     return { success: true };
-  });
-
+  }, { timeout: 15000 });
+};

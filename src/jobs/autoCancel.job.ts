@@ -1,27 +1,51 @@
 import { Request, Response } from 'express';
 import { prisma } from '../config/db';
-import { BookingServiceError } from '../services/booking.service';
+import { BookingServiceError, getCampusNowParts, getSlotWallMs } from '../services/booking.service';
 import { markNoShow } from '../services/penalty.service';
 
 let sweepInProgress = false;
 
 export const runAutoCancelSweep = async (): Promise<number> => {
   const now = new Date();
-  const today = new Date(`${now.toISOString().slice(0, 10)}T00:00:00.000Z`);
+  const campusNow = getCampusNowParts(now);
+
+  // 1. Finalizează rezervările CHECKED_IN al căror interval s-a încheiat deja
+  const checkedInCandidates = await prisma.bookings.findMany({
+    where: {
+      status: 'CHECKED_IN',
+      booking_date: { lte: campusNow.todayUtcDate },
+    },
+    select: {
+      id: true,
+      booking_date: true,
+      time_slots: { select: { end_time: true } },
+    },
+  });
+
+  const completedIds = checkedInCandidates
+    .filter((b) => campusNow.wallMs >= getSlotWallMs(b.booking_date, b.time_slots.end_time))
+    .map((b) => b.id);
+
+  if (completedIds.length > 0) {
+    await prisma.bookings.updateMany({
+      where: { id: { in: completedIds }, status: 'CHECKED_IN' },
+      data: { status: 'COMPLETED' },
+    });
+  }
+
+  // 2. Marchează NO_SHOW rezervările CONFIRMED fără check-in la +15 min de la început
   const candidates = await prisma.bookings.findMany({
     where: {
       status: 'CONFIRMED',
-      booking_date: { lte: today },
+      booking_date: { lte: campusNow.todayUtcDate },
     },
     include: { time_slots: { select: { start_time: true } } },
   });
 
   let processed = 0;
   for (const booking of candidates) {
-    const startsAt = new Date(
-      `${booking.booking_date.toISOString().slice(0, 10)}T${booking.time_slots.start_time.toISOString().slice(11, 19)}Z`,
-    );
-    if (startsAt.getTime() + 15 * 60 * 1000 > now.getTime()) continue;
+    const startsWallMs = getSlotWallMs(booking.booking_date, booking.time_slots.start_time);
+    if (startsWallMs + 15 * 60 * 1000 > campusNow.wallMs) continue;
     try {
       await markNoShow(booking.id);
       processed += 1;
