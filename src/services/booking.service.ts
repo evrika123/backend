@@ -315,10 +315,10 @@ export const createBooking = async (
     ]);
 
     if (activePenalties >= 2) throw new BookingServiceError('Ai două penalizări active.', 403);
-    if (activeBookings >= 2) throw new BookingServiceError('Ai atins limita de două rezervări active.', 409);
     if (duplicate && !['CANCELLED_STUDENT', 'CANCELLED_ADMIN'].includes(duplicate.status)) {
       throw new BookingServiceError('Există deja o rezervare pentru acest slot și această dată.', 409);
     }
+    if (activeBookings >= 2) throw new BookingServiceError('Ai atins limita de două rezervări active.', 409);
     if (block) throw new BookingServiceError('Slotul este blocat pentru activități didactice.', 409);
 
     const capacity = slot.facilities.isExclusive ? 1 : slot.facilities.maxCapacity;
@@ -357,7 +357,7 @@ export const createBooking = async (
         },
       },
     });
-  }, { timeout: 15000 });
+  }, { maxWait: 10000, timeout: 20000 });
 };
 
 export const joinWaitlist = async (
@@ -474,7 +474,7 @@ export const joinWaitlist = async (
         status: 'WAITING',
       },
     });
-  }, { timeout: 15000 });
+  }, { maxWait: 10000, timeout: 20000 });
 };
 
 export const cancelBooking = async (bookingId: string, user: AuthenticatedUser) => {
@@ -499,5 +499,5 @@ export const cancelBooking = async (bookingId: string, user: AuthenticatedUser) 
     if (updated.count !== 1) throw new BookingServiceError('Rezervarea a fost deja procesată.', 409);
     await promoteWaitlist(tx, booking.slot_id, booking.booking_date);
     return { success: true };
-  }, { timeout: 15000 });
+  }, { maxWait: 10000, timeout: 20000 });
 };

@@ -294,7 +294,7 @@ export const createFacility = async (req: Request, res: Response): Promise<Respo
             });
 
             return created;
-        }, { timeout: 15000 });
+        }, { maxWait: 10000, timeout: 20000 });
 
         return res.status(201).json(newFacility);
     } catch (error) {

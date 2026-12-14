@@ -299,7 +299,7 @@ export const createAcademicBlock = async (req: Request, res: Response): Promise<
           end_date: through,
         },
       });
-    }, { timeout: 15000 });
+    }, { maxWait: 10000, timeout: 20000 });
     return res.status(201).json({ id: block.id });
   } catch (error) {
     return sendError(res, error, 'Eroare createAcademicBlock');
@@ -319,7 +319,7 @@ export const deleteAcademicBlock = async (req: Request, res: Response): Promise<
     await prisma.$transaction(async (tx) => {
       await lockRecurringSlot(tx, existing.slot_id);
       await tx.academic_blocks.delete({ where: { id: existing.id } });
-    }, { timeout: 15000 });
+    }, { maxWait: 10000, timeout: 20000 });
     return res.status(204).send();
   } catch (error) {
     return sendError(res, error, 'Eroare deleteAcademicBlock');

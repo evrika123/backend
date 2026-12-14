@@ -65,5 +65,5 @@ export const markNoShow = async (bookingId: string) => {
 
     await promoteWaitlist(tx, booking.slot_id, booking.booking_date);
     return { success: true };
-  }, { timeout: 15000 });
+  }, { maxWait: 10000, timeout: 20000 });
 };
