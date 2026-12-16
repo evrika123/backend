@@ -145,3 +145,14 @@ CREATE INDEX idx_waitlist_order ON waitlist_entries (
 );
 
 CREATE INDEX idx_academic_active ON academic_blocks (slot_id, start_date, end_date);
+
+CREATE INDEX IF NOT EXISTS idx_academic_blocks_professor_id ON academic_blocks (professor_id);
+
+-- Row Level Security (accesul aplicatiei se face exclusiv prin backend Prisma / rol postgres)
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE facilities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE time_slots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE bookings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE waitlist_entries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE penalties ENABLE ROW LEVEL SECURITY;
+ALTER TABLE academic_blocks ENABLE ROW LEVEL SECURITY;

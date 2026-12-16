@@ -11,17 +11,19 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 -- ------------------------------------------------------------------------------
 -- 1. UTILIZATORI INSTITUȚIONALI USV (STUDENȚI, PROFESORI, ADMIN)
 -- ------------------------------------------------------------------------------
+-- NOTĂ DEMO: Toate conturile de mai jos folosesc hash bcrypt (cost 10) pentru parola demo "test123".
 INSERT INTO users (id, email, password_hash, full_name, role, registration_number, department, academic_rank)
 VALUES
-    ('9a1b2c3d-1111-4a2b-8c3d-000000000001', 'levi.clipa@student.usv.ro', '$2a$12$e8vK...hashLevi', 'Clipa Levi Evelin', 'STUDENT', '3142A01', 'Calculatoare și Tehnologia Informației', NULL),
-    ('9a1b2c3d-2222-4a2b-8c3d-000000000002', 'rebeca.hutu@student.usv.ro', '$2a$12$e8vK...hashRebeca', 'Hutu Rebeca Erica', 'STUDENT', '3142A02', 'Calculatoare și Tehnologia Informației', NULL),
-    ('9a1b2c3d-3333-4a2b-8c3d-000000000003', 'mihai.popescu@usv.ro', '$2a$12$e8vK...hashProf', 'Conf. dr. Mihai Popescu', 'PROFESSOR', NULL, 'Educație Fizică și Sport', 'Conferențiar'),
-    ('9a1b2c3d-4444-4a2b-8c3d-000000000004', 'admin.complex@usv.ro', '$2a$12$e8vK...hashAdmin', 'Recepție Complex Sportiv USV', 'ADMIN', NULL, 'Administrație Campus', NULL),
-    ('9a1b2c3d-5555-4a2b-8c3d-000000000005', 'andrei.suciu@student.usv.ro', '$2a$12$e8vK...hashAndrei', 'Suciu Andrei Nicolae', 'STUDENT', '3142A03', 'Inginerie Electronică și Telecomunicații', NULL),
-    ('9a1b2c3d-6666-4a2b-8c3d-000000000006', 'ioana.morar@student.usv.ro', '$2a$12$e8vK...hashIoana', 'Morar Ioana Camelia', 'STUDENT', '3142A04', 'Educație Fizică și Sport', NULL),
-    ('9a1b2c3d-7777-4a2b-8c3d-000000000007', 'vlad.tudor@student.usv.ro', '$2a$12$e8vK...hashVlad', 'Tudor Vlad Gabriel', 'STUDENT', '3142A05', 'Științe Economice și Administrație Publică', NULL),
-    ('9a1b2c3d-8888-4a2b-8c3d-000000000008', 'elena.rusu@usv.ro', '$2a$12$e8vK...hashElena', 'Conf. dr. Elena Rusu', 'PROFESSOR', NULL, 'Educație Fizică și Sport', 'Conferențiar')
+    ('9a1b2c3d-1111-4a2b-8c3d-000000000001', 'levi.clipa@student.usv.ro', '$2b$10$K91DqN9VLF.OsJ.ZouA6tu90w6gzIJ2YKIZUSdIVoJA6c.MDGI1TC', 'Clipa Levi Evelin', 'STUDENT', '3142A01', 'Calculatoare și Tehnologia Informației', NULL),
+    ('9a1b2c3d-2222-4a2b-8c3d-000000000002', 'rebeca.hutu@student.usv.ro', '$2b$10$K91DqN9VLF.OsJ.ZouA6tu90w6gzIJ2YKIZUSdIVoJA6c.MDGI1TC', 'Hutu Rebeca Erica', 'STUDENT', '3142A02', 'Calculatoare și Tehnologia Informației', NULL),
+    ('9a1b2c3d-3333-4a2b-8c3d-000000000003', 'mihai.popescu@usv.ro', '$2b$10$K91DqN9VLF.OsJ.ZouA6tu90w6gzIJ2YKIZUSdIVoJA6c.MDGI1TC', 'Conf. dr. Mihai Popescu', 'PROFESSOR', NULL, 'Educație Fizică și Sport', 'Conferențiar'),
+    ('9a1b2c3d-4444-4a2b-8c3d-000000000004', 'admin.complex@usv.ro', '$2b$10$K91DqN9VLF.OsJ.ZouA6tu90w6gzIJ2YKIZUSdIVoJA6c.MDGI1TC', 'Recepție Complex Sportiv USV', 'ADMIN', NULL, 'Administrație Campus', NULL),
+    ('9a1b2c3d-5555-4a2b-8c3d-000000000005', 'andrei.suciu@student.usv.ro', '$2b$10$K91DqN9VLF.OsJ.ZouA6tu90w6gzIJ2YKIZUSdIVoJA6c.MDGI1TC', 'Suciu Andrei Nicolae', 'STUDENT', '3142A03', 'Inginerie Electronică și Telecomunicații', NULL),
+    ('9a1b2c3d-6666-4a2b-8c3d-000000000006', 'ioana.morar@student.usv.ro', '$2b$10$K91DqN9VLF.OsJ.ZouA6tu90w6gzIJ2YKIZUSdIVoJA6c.MDGI1TC', 'Morar Ioana Camelia', 'STUDENT', '3142A04', 'Educație Fizică și Sport', NULL),
+    ('9a1b2c3d-7777-4a2b-8c3d-000000000007', 'vlad.tudor@student.usv.ro', '$2b$10$K91DqN9VLF.OsJ.ZouA6tu90w6gzIJ2YKIZUSdIVoJA6c.MDGI1TC', 'Tudor Vlad Gabriel', 'STUDENT', '3142A05', 'Științe Economice și Administrație Publică', NULL),
+    ('9a1b2c3d-8888-4a2b-8c3d-000000000008', 'elena.rusu@usv.ro', '$2b$10$K91DqN9VLF.OsJ.ZouA6tu90w6gzIJ2YKIZUSdIVoJA6c.MDGI1TC', 'Conf. dr. Elena Rusu', 'PROFESSOR', NULL, 'Educație Fizică și Sport', 'Conferențiar')
 ON CONFLICT (email) DO UPDATE SET
+    password_hash = EXCLUDED.password_hash,
     full_name = EXCLUDED.full_name,
     role = EXCLUDED.role,
     department = EXCLUDED.department,

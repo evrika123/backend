@@ -1,3 +1,4 @@
+import bcrypt from 'bcryptjs';
 import { Request, Response } from 'express';
 import { prisma } from '../config/db';
 import { createAuthToken } from '../middleware/auth.middleware';
@@ -42,10 +43,13 @@ export const getUsers = async (_req: Request, res: Response): Promise<Response> 
 
 export const login = async (req: Request, res: Response): Promise<Response> => {
   try {
-    const body = req.body as { email?: unknown };
-    const { email } = body;
+    const body = req.body as { email?: unknown; password?: unknown };
+    const { email, password } = body;
     if (typeof email !== 'string' || !email.trim()) {
       return res.status(400).json({ error: 'Adresa de email este obligatorie' });
+    }
+    if (typeof password !== 'string' || password.length === 0) {
+      return res.status(400).json({ error: 'Parola este obligatorie.' });
     }
 
     const normalized = email.trim().toLowerCase();
@@ -68,6 +72,14 @@ export const login = async (req: Request, res: Response): Promise<Response> => {
 
     if (!isInstitutionalEmailForRole(user.email, user.role)) {
       return res.status(403).json({ error: 'Domeniul adresei nu corespunde rolului contului.' });
+    }
+
+    const passwordValid =
+      typeof user.password_hash === 'string' && user.password_hash.startsWith('$2')
+        ? await bcrypt.compare(password, user.password_hash)
+        : false;
+    if (!passwordValid) {
+      return res.status(401).json({ error: 'Parolă incorectă.' });
     }
 
     if (user.is_suspended_until && new Date(user.is_suspended_until) > new Date()) {
