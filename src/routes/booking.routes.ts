@@ -10,6 +10,7 @@ import {
   getPenalties,
   getWaitlist,
   joinWaitlistController,
+  leaveWaitlistController,
   triggerNoShow,
 } from '../controllers/booking.controller';
 import { autoCancelSweep } from '../jobs/autoCancel.job';
@@ -43,6 +44,7 @@ router.delete(
 router.get('/waitlist/my', authenticateJwt, getWaitlist);
 router.get('/waitlist', authenticateJwt, authorizeRoles('ADMIN'), getWaitlist);
 router.post('/waitlist', authenticateJwt, authorizeRoles('STUDENT'), joinWaitlistController);
+router.delete('/waitlist/:id', authenticateJwt, leaveWaitlistController);
 router.get('/penalties', authenticateJwt, getPenalties);
 
 export default router;

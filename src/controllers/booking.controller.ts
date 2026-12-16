@@ -7,6 +7,7 @@ import {
   createBooking,
   getCampusNowParts,
   joinWaitlist,
+  leaveWaitlist,
   lockRecurringSlot,
   parseBookingDate,
   UUID_REGEX,
@@ -189,6 +190,16 @@ export const joinWaitlistController = async (req: Request, res: Response): Promi
     return res.status(201).json({ id: entry.id, position: entry.position, status: entry.status });
   } catch (error) {
     return sendError(res, error, 'Eroare joinWaitlist');
+  }
+};
+
+export const leaveWaitlistController = async (req: Request, res: Response): Promise<Response> => {
+  try {
+    if (!req.user) return res.status(401).json({ error: 'Autentificare necesară.' });
+    await leaveWaitlist(req.params.id, req.user);
+    return res.status(204).send();
+  } catch (error) {
+    return sendError(res, error, 'Eroare leaveWaitlist');
   }
 };
 
