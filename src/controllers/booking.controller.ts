@@ -13,6 +13,7 @@ import {
   UUID_REGEX,
 } from '../services/booking.service';
 import { checkInByPin } from '../services/checkin.service';
+import { notifyBookingCancelled, notifyBookingConfirmed } from '../services/notification.service';
 import { markNoShow } from '../services/penalty.service';
 
 const formatHour = (time: Date): string => time.toISOString().slice(11, 16);
@@ -171,6 +172,15 @@ export const createBookingController = async (req: Request, res: Response): Prom
       bookingDate: unknown;
     };
     const booking = await createBooking(req.user, input);
+    await notifyBookingConfirmed({
+      userId: booking.user_id,
+      recipientEmail: req.user.email,
+      bookingId: booking.id,
+      facilityName: booking.time_slots.facilities.name,
+      bookingDate: formatDate(booking.booking_date),
+      hour: formatHour(booking.time_slots.start_time),
+      pinCode: booking.pin_code,
+    });
     return res.status(201).json(mapBooking(booking));
   } catch (error) {
     return sendError(res, error, 'Eroare createBooking');
@@ -217,7 +227,8 @@ export const checkInWithPin = async (req: Request, res: Response): Promise<Respo
 
 export const triggerNoShow = async (req: Request, res: Response): Promise<Response> => {
   try {
-    return res.status(200).json(await markNoShow(req.params.id));
+    await markNoShow(req.params.id);
+    return res.status(200).json({ success: true });
   } catch (error) {
     return sendError(res, error, 'Eroare triggerNoShow');
   }
@@ -267,7 +278,7 @@ export const createAcademicBlock = async (req: Request, res: Response): Promise<
     const todayCampusDate = getCampusNowParts().todayUtcDate;
     const effectiveFrom = from > todayCampusDate ? from : todayCampusDate;
 
-    const block = await prisma.$transaction(async (tx) => {
+    const { block, cancelledBookings } = await prisma.$transaction(async (tx) => {
       await lockRecurringSlot(tx, slot.id);
 
       const overlapping = await tx.academic_blocks.findFirst({
@@ -282,15 +293,41 @@ export const createAcademicBlock = async (req: Request, res: Response): Promise<
         throw new BookingServiceError('Există deja un blocaj didactic pentru acest interval în perioada selectată.', 409);
       }
 
+      let affected: Array<{
+        bookingId: string;
+        userId: string;
+        userEmail: string;
+        facilityName: string;
+        bookingDate: string;
+        hour: string;
+      }> = [];
+
       if (effectiveFrom <= through) {
-        await tx.bookings.updateMany({
+        const toCancel = await tx.bookings.findMany({
           where: {
             slot_id: slot.id,
             booking_date: { gte: effectiveFrom, lte: through },
             status: 'CONFIRMED',
           },
-          data: { status: 'CANCELLED_ADMIN' },
+          include: {
+            users: { select: { email: true } },
+            time_slots: { include: { facilities: { select: { name: true } } } },
+          },
         });
+        if (toCancel.length > 0) {
+          await tx.bookings.updateMany({
+            where: { id: { in: toCancel.map((b) => b.id) }, status: 'CONFIRMED' },
+            data: { status: 'CANCELLED_ADMIN' },
+          });
+          affected = toCancel.map((b) => ({
+            bookingId: b.id,
+            userId: b.user_id,
+            userEmail: b.users.email,
+            facilityName: b.time_slots.facilities.name,
+            bookingDate: formatDate(b.booking_date),
+            hour: formatHour(b.time_slots.start_time),
+          }));
+        }
         await tx.waitlist_entries.updateMany({
           where: {
             slot_id: slot.id,
@@ -301,7 +338,7 @@ export const createAcademicBlock = async (req: Request, res: Response): Promise<
         });
       }
 
-      return tx.academic_blocks.create({
+      const createdBlock = await tx.academic_blocks.create({
         data: {
           professor_id: user.id,
           slot_id: slot.id,
@@ -310,7 +347,25 @@ export const createAcademicBlock = async (req: Request, res: Response): Promise<
           end_date: through,
         },
       });
+      return { block: createdBlock, cancelledBookings: affected };
     }, { maxWait: 10000, timeout: 20000 });
+
+    if (cancelledBookings.length > 0) {
+      const reason = `blocaj didactic: ${courseName.trim()}`;
+      await Promise.all(
+        cancelledBookings.map((item) =>
+          notifyBookingCancelled({
+            userId: item.userId,
+            recipientEmail: item.userEmail,
+            bookingId: item.bookingId,
+            facilityName: item.facilityName,
+            bookingDate: item.bookingDate,
+            hour: item.hour,
+            reason,
+          }),
+        ),
+      );
+    }
     return res.status(201).json({ id: block.id });
   } catch (error) {
     return sendError(res, error, 'Eroare createAcademicBlock');
@@ -340,7 +395,19 @@ export const deleteAcademicBlock = async (req: Request, res: Response): Promise<
 export const cancelBookingController = async (req: Request, res: Response): Promise<Response> => {
   try {
     if (!req.user) return res.status(401).json({ error: 'Autentificare necesară.' });
-    return res.status(200).json(await cancelBooking(req.params.id, req.user));
+    const result = await cancelBooking(req.params.id, req.user);
+    await notifyBookingCancelled({
+      userId: result.booking.userId,
+      recipientEmail: result.booking.userEmail,
+      bookingId: result.booking.id,
+      facilityName: result.booking.facilityName,
+      bookingDate: result.booking.bookingDate,
+      hour: result.booking.hour,
+      reason: result.cancelledByRole === 'ADMIN' ? 'anulată de administrator' : 'anulată de tine',
+    });
+    // TODO(KAN-40): apelează notifyWaitlistPromotion pentru fiecare element din result.promoted (task Rebeca)
+    void result.promoted;
+    return res.status(200).json({ success: true });
   } catch (error) {
     return sendError(res, error, 'Eroare cancelBooking');
   }

@@ -121,16 +121,27 @@ const isUserEligibleForPromotion = async (
   return activeBookings < 2 && activePenalties < 2;
 };
 
+export interface PromotedWaitlistInfo {
+  userId: string;
+  userEmail: string;
+  bookingId: string;
+  facilityName: string;
+  bookingDate: string;
+  hour: string;
+  pinCode: string;
+}
+
 export const promoteWaitlist = async (
   tx: Prisma.TransactionClient,
   slotId: string,
   bookingDate: Date,
-): Promise<void> => {
+): Promise<PromotedWaitlistInfo[]> => {
+  const promoted: PromotedWaitlistInfo[] = [];
   const slot = await tx.time_slots.findUnique({
     where: { id: slotId },
     include: { facilities: true },
   });
-  if (!slot) return;
+  if (!slot) return promoted;
 
   const now = new Date();
   const campusNow = getCampusNowParts(now);
@@ -154,9 +165,11 @@ export const promoteWaitlist = async (
       where: { slot_id: slotId, booking_date: bookingDate, status: 'WAITING' },
       data: { status: 'EXPIRED' },
     });
-    return;
+    return promoted;
   }
 
+  const bookingDateStr = bookingDate.toISOString().slice(0, 10);
+  const hourStr = slot.start_time.toISOString().slice(11, 16);
   const capacity = slot.facilities.isExclusive ? 1 : slot.facilities.maxCapacity;
   while (true) {
     const occupied = await tx.bookings.count({
@@ -166,13 +179,14 @@ export const promoteWaitlist = async (
         status: { in: ACTIVE_BOOKING_STATUSES },
       },
     });
-    if (occupied >= capacity) return;
+    if (occupied >= capacity) return promoted;
 
     const next = await tx.waitlist_entries.findFirst({
       where: { slot_id: slotId, booking_date: bookingDate, status: 'WAITING' },
       orderBy: [{ position: 'asc' }, { created_at: 'asc' }],
+      include: { users: { select: { email: true } } },
     });
-    if (!next) return;
+    if (!next) return promoted;
 
     const currentNow = new Date();
     if (!(await isUserEligibleForPromotion(tx, next.user_id, currentNow))) {
@@ -201,6 +215,7 @@ export const promoteWaitlist = async (
         });
         continue;
       }
+      let promotedBookingId: string;
       if (priorBooking) {
         await tx.bookings.update({
           where: { id: priorBooking.id },
@@ -211,8 +226,9 @@ export const promoteWaitlist = async (
             created_at: currentNow,
           },
         });
+        promotedBookingId = priorBooking.id;
       } else {
-        await tx.bookings.create({
+        const createdBooking = await tx.bookings.create({
           data: {
             user_id: next.user_id,
             slot_id: slotId,
@@ -220,11 +236,22 @@ export const promoteWaitlist = async (
             status: 'CONFIRMED',
             pin_code: pin,
           },
+          select: { id: true },
         });
+        promotedBookingId = createdBooking.id;
       }
       await tx.waitlist_entries.update({
         where: { id: next.id },
         data: { status: 'CONVERTED' },
+      });
+      promoted.push({
+        userId: next.user_id,
+        userEmail: next.users.email,
+        bookingId: promotedBookingId,
+        facilityName: slot.facilities.name,
+        bookingDate: bookingDateStr,
+        hour: hourStr,
+        pinCode: pin,
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -496,23 +523,41 @@ export const cancelBooking = async (bookingId: string, user: AuthenticatedUser) 
       throw new BookingServiceError('Nu poți anula rezervarea altui utilizator.', 403);
     }
     await lockBookingSlot(tx, booking.slot_id, booking.booking_date);
-    booking = await tx.bookings.findUnique({ where: { id: bookingId } });
-    if (!booking) {
+    const lockedBooking = await tx.bookings.findUnique({
+      where: { id: bookingId },
+      include: {
+        users: { select: { email: true } },
+        time_slots: { include: { facilities: { select: { name: true } } } },
+      },
+    });
+    if (!lockedBooking) {
       throw new BookingServiceError('Rezervarea nu există.', 404);
     }
-    if (booking.status === 'CHECKED_IN') {
+    if (lockedBooking.status === 'CHECKED_IN') {
       throw new BookingServiceError('Rezervarea cu check-in efectuat nu mai poate fi anulată.', 409);
     }
-    if (booking.status !== 'CONFIRMED') {
+    if (lockedBooking.status !== 'CONFIRMED') {
       throw new BookingServiceError('Rezervarea nu mai poate fi anulată.', 409);
     }
     const updated = await tx.bookings.updateMany({
-      where: { id: booking.id, status: 'CONFIRMED' },
+      where: { id: lockedBooking.id, status: 'CONFIRMED' },
       data: { status: user.role === 'ADMIN' ? 'CANCELLED_ADMIN' : 'CANCELLED_STUDENT' },
     });
     if (updated.count !== 1) throw new BookingServiceError('Rezervarea a fost deja procesată.', 409);
-    await promoteWaitlist(tx, booking.slot_id, booking.booking_date);
-    return { success: true };
+    const promoted = await promoteWaitlist(tx, lockedBooking.slot_id, lockedBooking.booking_date);
+    return {
+      success: true,
+      cancelledByRole: user.role,
+      booking: {
+        id: lockedBooking.id,
+        userId: lockedBooking.user_id,
+        userEmail: lockedBooking.users.email,
+        facilityName: lockedBooking.time_slots.facilities.name,
+        bookingDate: lockedBooking.booking_date.toISOString().slice(0, 10),
+        hour: lockedBooking.time_slots.start_time.toISOString().slice(11, 16),
+      },
+      promoted,
+    };
   }, { maxWait: 10000, timeout: 20000 });
 };
 
