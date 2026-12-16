@@ -4,6 +4,7 @@ import cors from 'cors';
 import facilityRoutes from './routes/facility.routes';
 import authRoutes from './routes/auth.routes';
 import bookingRoutes from './routes/booking.routes';
+import maintenanceRoutes from './routes/maintenance.routes';
 import { startAutoCancelJob } from './jobs/autoCancel.job';
 
 if (!process.env.DATABASE_URL) {
@@ -29,6 +30,7 @@ app.use('/api/v1', (_req, res, next) => {
 // Rute principale API
 app.use('/api/v1/facilities', facilityRoutes);
 app.use('/api/v1/auth', authRoutes);
+app.use('/api/v1/maintenance', maintenanceRoutes);
 app.use('/api/v1', bookingRoutes);
 
 // Endpoint verificare stare server (Health check)

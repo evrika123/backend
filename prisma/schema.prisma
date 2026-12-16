@@ -13,8 +13,9 @@ model Facility {
   type        String       @db.VarChar(20)
   maxCapacity Int          @default(1) @map("max_capacity")
   isExclusive Boolean      @default(true) @map("is_exclusive")
-  createdAt   DateTime?    @default(now()) @map("created_at") @db.Timestamptz(6)
-  time_slots  time_slots[]
+  createdAt          DateTime?            @default(now()) @map("created_at") @db.Timestamptz(6)
+  maintenance_blocks maintenance_blocks[]
+  time_slots         time_slots[]
 
   @@map("facilities")
 }
@@ -43,9 +44,10 @@ model bookings {
   pin_code     String     @db.VarChar(4)
   check_in_at  DateTime?  @db.Timestamptz(6)
   created_at   DateTime?  @default(now()) @db.Timestamptz(6)
-  time_slots   time_slots @relation(fields: [slot_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  users        users      @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  penalties    penalties?
+  time_slots    time_slots      @relation(fields: [slot_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users         users           @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  notifications notifications[]
+  penalties     penalties?
 
   @@unique([user_id, slot_id, booking_date], map: "uq_user_slot_booking")
   @@index([slot_id, booking_date, status], map: "idx_bookings_slot_lookup")
@@ -93,6 +95,8 @@ model users {
   created_at          DateTime?          @default(now()) @db.Timestamptz(6)
   academic_blocks     academic_blocks[]
   bookings            bookings[]
+  maintenance_blocks  maintenance_blocks[]
+  notifications       notifications[]
   penalties           penalties[]
   waitlist_entries    waitlist_entries[]
 }
@@ -111,6 +115,39 @@ model waitlist_entries {
 
   @@unique([user_id, slot_id, booking_date], map: "uq_user_slot_waitlist")
   @@index([slot_id, booking_date, position], map: "idx_waitlist_order")
+}
+
+model maintenance_blocks {
+  id          String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  facility_id String   @db.Uuid
+  created_by  String   @db.Uuid
+  reason      String   @db.VarChar(200)
+  start_date  DateTime @db.Date
+  end_date    DateTime @db.Date
+  start_time  DateTime @default(dbgenerated("'08:00:00'::time without time zone")) @db.Time(6)
+  end_time    DateTime @default(dbgenerated("'21:00:00'::time without time zone")) @db.Time(6)
+  created_at  DateTime @default(now()) @db.Timestamptz(6)
+  facilities  Facility @relation(fields: [facility_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users       users    @relation(fields: [created_by], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([facility_id, start_date, end_date], map: "idx_maintenance_facility_dates")
+  @@index([created_by], map: "idx_maintenance_created_by")
+}
+
+model notifications {
+  id         String    @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  user_id    String    @db.Uuid
+  booking_id String?   @db.Uuid
+  type       String    @db.VarChar(40)
+  title      String    @db.VarChar(140)
+  message    String
+  is_read    Boolean   @default(false)
+  created_at DateTime  @default(now()) @db.Timestamptz(6)
+  bookings   bookings? @relation(fields: [booking_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  users      users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([user_id, is_read, created_at(sort: Desc)], map: "idx_notifications_user_read_created")
+  @@index([booking_id], map: "idx_notifications_booking_id")
 }
 
 enum FacilityType {

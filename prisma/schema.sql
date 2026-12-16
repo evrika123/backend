@@ -156,3 +156,49 @@ ALTER TABLE bookings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE waitlist_entries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE penalties ENABLE ROW LEVEL SECURITY;
 ALTER TABLE academic_blocks ENABLE ROW LEVEL SECURITY;
+
+-- v1.0: Blocaje de mentenanta si notificari (KAN-28, KAN-29, KAN-30..32)
+CREATE TABLE IF NOT EXISTS maintenance_blocks (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    facility_id UUID NOT NULL REFERENCES facilities(id) ON DELETE CASCADE,
+    created_by UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    reason VARCHAR(200) NOT NULL,
+    start_date DATE NOT NULL,
+    end_date DATE NOT NULL,
+    start_time TIME NOT NULL DEFAULT '08:00:00',
+    end_time TIME NOT NULL DEFAULT '21:00:00',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+    CONSTRAINT chk_maintenance_dates CHECK (end_date >= start_date),
+    CONSTRAINT chk_maintenance_times CHECK (end_time > start_time)
+);
+CREATE INDEX IF NOT EXISTS idx_maintenance_facility_dates
+    ON maintenance_blocks (facility_id, start_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_maintenance_created_by
+    ON maintenance_blocks (created_by);
+ALTER TABLE maintenance_blocks ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    booking_id UUID NULL REFERENCES bookings(id) ON DELETE SET NULL,
+    type VARCHAR(40) NOT NULL CHECK (type IN (
+        'BOOKING_CONFIRMED',
+        'BOOKING_CANCELLED',
+        'WAITLIST_PROMOTED',
+        'NO_SHOW_PENALTY',
+        'BOOKING_REMINDER_2H',
+        'MAINTENANCE_CANCELLED'
+    )),
+    title VARCHAR(140) NOT NULL,
+    message TEXT NOT NULL,
+    is_read BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_read_created
+    ON notifications (user_id, is_read, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_booking_id
+    ON notifications (booking_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_notifications_reminder_once
+    ON notifications (booking_id, type)
+    WHERE booking_id IS NOT NULL AND type = 'BOOKING_REMINDER_2H';
+ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
