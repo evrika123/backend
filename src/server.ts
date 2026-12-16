@@ -6,6 +6,7 @@ import authRoutes from './routes/auth.routes';
 import bookingRoutes from './routes/booking.routes';
 import maintenanceRoutes from './routes/maintenance.routes';
 import notificationRoutes from './routes/notification.routes';
+import statsRoutes from './routes/stats.routes';
 import { startAutoCancelJob } from './jobs/autoCancel.job';
 
 if (!process.env.DATABASE_URL) {
@@ -33,6 +34,7 @@ app.use('/api/v1/facilities', facilityRoutes);
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/maintenance', maintenanceRoutes);
 app.use('/api/v1/notifications', notificationRoutes);
+app.use('/api/v1/stats', statsRoutes);
 app.use('/api/v1', bookingRoutes);
 
 // Endpoint verificare stare server (Health check)
