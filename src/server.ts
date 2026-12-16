@@ -16,9 +16,15 @@ if (!process.env.JWT_SECRET) {
 const app: Application = express();
 const PORT = process.env.PORT || 5000;
 
+app.set('etag', false);
+
 // Middleware-uri globale
 app.use(cors());
 app.use(express.json());
+app.use('/api/v1', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+});
 
 // Rute principale API
 app.use('/api/v1/facilities', facilityRoutes);
