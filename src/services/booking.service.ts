@@ -2,6 +2,7 @@ import { randomInt } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../config/db';
 import { AuthenticatedUser } from '../middleware/auth.middleware';
+import { findActiveMaintenanceForSlot } from './maintenance.service';
 
 const ACTIVE_BOOKING_STATUSES = ['CONFIRMED', 'CHECKED_IN'];
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -61,7 +62,7 @@ export const parseBookingDate = (value: unknown): Date => {
   return date;
 };
 
-const parseHour = (value: unknown): Date => {
+export const parseHour = (value: unknown): Date => {
   if (typeof value !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
     throw new BookingServiceError('Ora trebuie să fie în formatul HH:mm.', 400);
   }
@@ -135,17 +136,20 @@ export const promoteWaitlist = async (
   const campusNow = getCampusNowParts(now);
   const slotStartWallMs = getSlotWallMs(bookingDate, slot.start_time);
 
-  // Nu promovăm din waitlist după ce slotul a început sau dacă slotul a fost blocat didactic
-  const activeBlock = await tx.academic_blocks.findFirst({
-    where: {
-      slot_id: slotId,
-      start_date: { lte: bookingDate },
-      end_date: { gte: bookingDate },
-    },
-    select: { id: true },
-  });
+  // Nu promovăm din waitlist după ce slotul a început, dacă e blocat didactic sau în mentenanță
+  const [activeBlock, activeMaintenance] = await Promise.all([
+    tx.academic_blocks.findFirst({
+      where: {
+        slot_id: slotId,
+        start_date: { lte: bookingDate },
+        end_date: { gte: bookingDate },
+      },
+      select: { id: true },
+    }),
+    findActiveMaintenanceForSlot(tx, slot.facility_id, bookingDate, slot.start_time, slot.end_time),
+  ]);
 
-  if (campusNow.wallMs >= slotStartWallMs || activeBlock) {
+  if (campusNow.wallMs >= slotStartWallMs || activeBlock || activeMaintenance) {
     await tx.waitlist_entries.updateMany({
       where: { slot_id: slotId, booking_date: bookingDate, status: 'WAITING' },
       data: { status: 'EXPIRED' },
@@ -283,7 +287,7 @@ export const createBooking = async (
       throw new BookingServiceError('Contul este suspendat temporar.', 403);
     }
 
-    const [activePenalties, activeBookings, duplicate, block, occupied] = await Promise.all([
+    const [activePenalties, activeBookings, duplicate, block, maintenance, occupied] = await Promise.all([
       tx.penalties.count({ where: { user_id: user.id, expires_at: { gt: now } } }),
       tx.bookings.count({
         where: { user_id: user.id, status: { in: ACTIVE_BOOKING_STATUSES } },
@@ -305,6 +309,7 @@ export const createBooking = async (
         },
         select: { id: true },
       }),
+      findActiveMaintenanceForSlot(tx, facilityId, bookingDate, slot.start_time, slot.end_time),
       tx.bookings.count({
         where: {
           slot_id: slot.id,
@@ -319,6 +324,7 @@ export const createBooking = async (
       throw new BookingServiceError('Există deja o rezervare pentru acest slot și această dată.', 409);
     }
     if (activeBookings >= 2) throw new BookingServiceError('Ai atins limita de două rezervări active.', 409);
+    if (maintenance) throw new BookingServiceError('Slotul este indisponibil din cauza unei lucrări de mentenanță.', 409);
     if (block) throw new BookingServiceError('Slotul este blocat pentru activități didactice.', 409);
 
     const capacity = slot.facilities.isExclusive ? 1 : slot.facilities.maxCapacity;
@@ -399,7 +405,7 @@ export const joinWaitlist = async (
     if (!slot) throw new BookingServiceError('Slotul orar nu există.', 404);
     await lockBookingSlot(tx, slot.id, bookingDate);
 
-    const [userRecord, activePenalties, block, existing, occupied, userHasBooking] = await Promise.all([
+    const [userRecord, activePenalties, block, maintenance, existing, occupied, userHasBooking] = await Promise.all([
       tx.users.findUnique({
         where: { id: user.id },
         select: { is_suspended_until: true },
@@ -413,6 +419,7 @@ export const joinWaitlist = async (
         },
         select: { id: true },
       }),
+      findActiveMaintenanceForSlot(tx, facilityId, bookingDate, slot.start_time, slot.end_time),
       tx.waitlist_entries.findUnique({
         where: {
           user_id_slot_id_booking_date: {
@@ -446,6 +453,7 @@ export const joinWaitlist = async (
     if (activePenalties >= 2) {
       throw new BookingServiceError('Ai două penalizări active și nu te poți înscrie pe lista de așteptare.', 403);
     }
+    if (maintenance) throw new BookingServiceError('Slotul este indisponibil din cauza unei lucrări de mentenanță.', 409);
     if (block) throw new BookingServiceError('Slotul este blocat pentru activități didactice.', 409);
     if (userHasBooking) throw new BookingServiceError('Ai deja o rezervare activă pentru acest slot.', 409);
     if (existing && existing.status === 'WAITING') {

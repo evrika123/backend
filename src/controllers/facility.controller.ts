@@ -7,6 +7,7 @@ import {
     parseBookingDate,
     UUID_REGEX,
 } from '../services/booking.service';
+import { isTimeOverlapping } from '../services/maintenance.service';
 
 const DEFAULT_SLOT_HOURS = Array.from({ length: 13 }, (_, index) => 8 + index);
 
@@ -51,7 +52,7 @@ const buildSlotsForDates = async (
     const minDate = dateObjs.reduce((min, d) => (d < min ? d : min), dateObjs[0]);
     const maxDate = dateObjs.reduce((max, d) => (d > max ? d : max), dateObjs[0]);
 
-    const [bookingCounts, blocks, waitlistCounts] = await Promise.all([
+    const [bookingCounts, blocks, waitlistCounts, maintenanceBlocks] = await Promise.all([
         prisma.bookings.groupBy({
             by: ['slot_id', 'booking_date'],
             where: {
@@ -85,6 +86,22 @@ const buildSlotsForDates = async (
             },
             _count: { _all: true },
         }),
+        prisma.maintenance_blocks.findMany({
+            where: {
+                facility_id: facility.id,
+                start_date: { lte: maxDate },
+                end_date: { gte: minDate },
+            },
+            select: {
+                id: true,
+                reason: true,
+                start_date: true,
+                end_date: true,
+                start_time: true,
+                end_time: true,
+            },
+            orderBy: { start_date: 'asc' },
+        }),
     ]);
 
     const bookedMap = new Map<string, number>();
@@ -110,15 +127,23 @@ const buildSlotsForDates = async (
                 const block = blocks.find(
                     (b) => b.slot_id === slot.id && b.start_date <= dateObj && b.end_date >= dateObj,
                 );
+                const maintenance = maintenanceBlocks.find(
+                    (m) =>
+                        m.start_date <= dateObj &&
+                        m.end_date >= dateObj &&
+                        isTimeOverlapping(slot.start_time, slot.end_time, m.start_time, m.end_time),
+                );
                 const isPast = getSlotWallMs(dateObj, slot.start_time) <= campusNow.wallMs;
                 const remaining = Math.max(0, capacity - bookedCount);
-                const status = block
-                    ? 'DIDACTIC_BLOCKED'
-                    : isPast
-                        ? 'PAST'
-                        : remaining > 0
-                            ? 'AVAILABLE'
-                            : 'OCCUPIED';
+                const status = maintenance
+                    ? 'MAINTENANCE'
+                    : block
+                        ? 'DIDACTIC_BLOCKED'
+                        : isPast
+                            ? 'PAST'
+                            : remaining > 0
+                                ? 'AVAILABLE'
+                                : 'OCCUPIED';
 
                 return {
                     id: slot.id,
@@ -129,9 +154,10 @@ const buildSlotsForDates = async (
                     capacity,
                     bookedCount,
                     waitlistCount,
-                    remaining: block || isPast ? 0 : remaining,
+                    remaining: maintenance || block || isPast ? 0 : remaining,
                     status,
                     academicBlock: block ? { id: block.id, courseName: block.course_name } : null,
+                    maintenanceBlock: maintenance ? { id: maintenance.id, reason: maintenance.reason } : null,
                 };
             }),
     );

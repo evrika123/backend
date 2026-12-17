@@ -10,12 +10,12 @@
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 -- 1. Cont initial Administrator Complex Sportiv USV
--- IMPORTANT: Inlocuiti password_hash cu un hash bcrypt real inainte de utilizarea in productie.
+-- IMPORTANT: Hash bcrypt demo (cost 10) pentru parola initiala "test123". Schimbati-l inainte de productie!
 INSERT INTO users (id, email, password_hash, full_name, role, registration_number, department, academic_rank)
 VALUES (
     '9a1b2c3d-4444-4a2b-8c3d-000000000004',
     'admin.complex@usv.ro',
-    '$2a$12$PLACEHOLDER_HASH_REPLACE_WITH_BCRYPT_IN_PRODUCTION',
+    '$2b$10$K91DqN9VLF.OsJ.ZouA6tu90w6gzIJ2YKIZUSdIVoJA6c.MDGI1TC',
     'Recepție Complex Sportiv USV',
     'ADMIN',
     NULL,
