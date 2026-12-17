@@ -456,7 +456,7 @@ export const joinWaitlist = async (
       throw new BookingServiceError('Slotul are locuri disponibile; creează o rezervare.', 409);
     }
     const last = await tx.waitlist_entries.aggregate({
-      where: { slot_id: slot.id, booking_date: bookingDate },
+      where: { slot_id: slot.id, booking_date: bookingDate, status: 'WAITING' },
       _max: { position: true },
     });
     if (existing) {
@@ -489,15 +489,58 @@ export const cancelBooking = async (bookingId: string, user: AuthenticatedUser) 
     }
     await lockBookingSlot(tx, booking.slot_id, booking.booking_date);
     booking = await tx.bookings.findUnique({ where: { id: bookingId } });
-    if (!booking || (booking.status !== 'CONFIRMED' && booking.status !== 'CHECKED_IN')) {
+    if (!booking) {
+      throw new BookingServiceError('Rezervarea nu există.', 404);
+    }
+    if (booking.status === 'CHECKED_IN') {
+      throw new BookingServiceError('Rezervarea cu check-in efectuat nu mai poate fi anulată.', 409);
+    }
+    if (booking.status !== 'CONFIRMED') {
       throw new BookingServiceError('Rezervarea nu mai poate fi anulată.', 409);
     }
     const updated = await tx.bookings.updateMany({
-      where: { id: booking.id, status: { in: ACTIVE_BOOKING_STATUSES } },
+      where: { id: booking.id, status: 'CONFIRMED' },
       data: { status: user.role === 'ADMIN' ? 'CANCELLED_ADMIN' : 'CANCELLED_STUDENT' },
     });
     if (updated.count !== 1) throw new BookingServiceError('Rezervarea a fost deja procesată.', 409);
     await promoteWaitlist(tx, booking.slot_id, booking.booking_date);
+    return { success: true };
+  }, { maxWait: 10000, timeout: 20000 });
+};
+
+export const leaveWaitlist = async (entryId: string, user: AuthenticatedUser) => {
+  if (!UUID_REGEX.test(entryId)) {
+    throw new BookingServiceError('ID-ul intrării din lista de așteptare nu este valid.', 400);
+  }
+  return prisma.$transaction(async (tx) => {
+    let entry = await tx.waitlist_entries.findUnique({ where: { id: entryId } });
+    if (!entry) {
+      throw new BookingServiceError('Intrarea din lista de așteptare nu există.', 404);
+    }
+    if (user.role !== 'ADMIN' && entry.user_id !== user.id) {
+      throw new BookingServiceError('Nu poți elimina alt utilizator din lista de așteptare.', 403);
+    }
+    await lockBookingSlot(tx, entry.slot_id, entry.booking_date);
+    entry = await tx.waitlist_entries.findUnique({ where: { id: entryId } });
+    if (!entry || entry.status !== 'WAITING') {
+      throw new BookingServiceError('Intrarea din lista de așteptare nu mai este activă.', 409);
+    }
+    await tx.waitlist_entries.delete({ where: { id: entry.id } });
+
+    const remaining = await tx.waitlist_entries.findMany({
+      where: { slot_id: entry.slot_id, booking_date: entry.booking_date, status: 'WAITING' },
+      orderBy: [{ position: 'asc' }, { created_at: 'asc' }],
+      select: { id: true, position: true },
+    });
+    for (let index = 0; index < remaining.length; index += 1) {
+      const nextPosition = index + 1;
+      if (remaining[index].position !== nextPosition) {
+        await tx.waitlist_entries.update({
+          where: { id: remaining[index].id },
+          data: { position: nextPosition },
+        });
+      }
+    }
     return { success: true };
   }, { maxWait: 10000, timeout: 20000 });
 };
