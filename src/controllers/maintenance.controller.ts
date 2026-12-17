@@ -6,6 +6,7 @@ import {
   deleteMaintenanceBlock,
   listMaintenanceBlocks,
 } from '../services/maintenance.service';
+import { notifyMaintenanceCancelled } from '../services/notification.service';
 
 const handleError = (res: Response, error: unknown, context: string): Response => {
   if (error instanceof BookingServiceError) {
@@ -38,6 +39,21 @@ export const createMaintenanceBlockController = async (
   try {
     if (!req.user) return res.status(401).json({ error: 'Autentificare necesară.' });
     const result = await createMaintenanceBlock(req.user.id, req.body as CreateMaintenanceInput);
+    if (result.cancelledBookings.length > 0) {
+      await Promise.all(
+        result.cancelledBookings.map((item) =>
+          notifyMaintenanceCancelled({
+            userId: item.userId,
+            recipientEmail: item.userEmail,
+            bookingId: item.bookingId,
+            facilityName: item.facilityName,
+            bookingDate: item.bookingDate,
+            hour: item.hour,
+            reason: result.block.reason,
+          }),
+        ),
+      );
+    }
     return res.status(201).json({
       ...result.block,
       cancelledBookingsCount: result.cancelledBookingsCount,
