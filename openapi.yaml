@@ -1,0 +1,902 @@
+openapi: 3.0.3
+info:
+  title: Campus Sports Booking – USV API
+  version: 1.0.0
+  description: >-
+    API REST pentru rezervarea și administrarea bazelor sportive ale
+    Universității „Ștefan cel Mare” din Suceava (echipa evrika).
+    Toate răspunsurile `/api/v1/*` includ `Cache-Control: no-store`.
+servers:
+  - url: http://localhost:5000
+    description: Server local de dezvoltare
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required: [error]
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: levi.clipa@student.usv.ro
+        password:
+          type: string
+          format: password
+          example: test123
+    LoginResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+        role:
+          type: string
+          enum: [STUDENT, PROFESSOR, ADMIN]
+        token:
+          type: string
+    Facility:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        type:
+          type: string
+          enum: [FOOTBALL, TENNIS, POOL, FITNESS]
+        maxCapacity:
+          type: integer
+          minimum: 1
+        isExclusive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+          nullable: true
+    FacilitySlot:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        dayIndex:
+          type: integer
+          minimum: 0
+          maximum: 6
+        startTime:
+          type: string
+          example: "08:00"
+        endTime:
+          type: string
+          example: "09:00"
+        bookingDate:
+          type: string
+          format: date
+        capacity:
+          type: integer
+        bookedCount:
+          type: integer
+        waitlistCount:
+          type: integer
+        remaining:
+          type: integer
+        status:
+          type: string
+          enum: [AVAILABLE, OCCUPIED, DIDACTIC_BLOCKED, MAINTENANCE, PAST]
+        academicBlock:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+              format: uuid
+            courseName:
+              type: string
+        maintenanceBlock:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+              format: uuid
+            reason:
+              type: string
+    Booking:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        userName:
+          type: string
+        facilityId:
+          type: string
+          format: uuid
+        facilityName:
+          type: string
+        dayIndex:
+          type: integer
+          minimum: 0
+          maximum: 6
+        hour:
+          type: string
+          example: "16:00"
+        bookingDate:
+          type: string
+          format: date
+        status:
+          type: string
+          enum: [CONFIRMED, CHECKED_IN, COMPLETED, NO_SHOW, CANCELLED_STUDENT, CANCELLED_ADMIN]
+        pinCode:
+          type: string
+          pattern: '^\d{4}$'
+        qrPayload:
+          type: string
+          nullable: true
+          example: "CSB-USV:9a1b2c3d-1111-4a2b-8c3d-000000000001:4821"
+        checkInAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+          nullable: true
+    SlotSelectionRequest:
+      type: object
+      required: [facilityId, dayIndex, hour, bookingDate]
+      properties:
+        facilityId:
+          type: string
+          format: uuid
+        dayIndex:
+          type: integer
+          minimum: 0
+          maximum: 6
+        hour:
+          type: string
+          pattern: '^([01]\d|2[0-3]):[0-5]\d$'
+        bookingDate:
+          type: string
+          format: date
+    MaintenanceBlock:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        facilityId:
+          type: string
+          format: uuid
+        facilityName:
+          type: string
+        createdBy:
+          type: string
+          format: uuid
+        createdByName:
+          type: string
+        reason:
+          type: string
+          maxLength: 200
+        startDate:
+          type: string
+          format: date
+        endDate:
+          type: string
+          format: date
+        startTime:
+          type: string
+          example: "08:00"
+        endTime:
+          type: string
+          example: "21:00"
+        createdAt:
+          type: string
+          format: date-time
+    Notification:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        bookingId:
+          type: string
+          format: uuid
+          nullable: true
+        type:
+          type: string
+          enum:
+            - BOOKING_CONFIRMED
+            - BOOKING_CANCELLED
+            - WAITLIST_PROMOTED
+            - NO_SHOW_PENALTY
+            - BOOKING_REMINDER_2H
+            - MAINTENANCE_CANCELLED
+        title:
+          type: string
+        message:
+          type: string
+        isRead:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+    StatsOverview:
+      type: object
+      properties:
+        period:
+          type: object
+          properties:
+            from:
+              type: string
+              format: date
+            to:
+              type: string
+              format: date
+            days:
+              type: integer
+        totals:
+          type: object
+          properties:
+            totalBookings:
+              type: integer
+            confirmed:
+              type: integer
+            checkedIn:
+              type: integer
+            completed:
+              type: integer
+            noShow:
+              type: integer
+            cancelledStudent:
+              type: integer
+            cancelledAdmin:
+              type: integer
+            activePenalties:
+              type: integer
+            suspendedUsers:
+              type: integer
+            maintenanceBlocks:
+              type: integer
+        noShowRatePercent:
+          type: number
+        byFacility:
+          type: array
+          items:
+            type: object
+            properties:
+              facilityId:
+                type: string
+                format: uuid
+              name:
+                type: string
+              type:
+                type: string
+              totalBookings:
+                type: integer
+              utilizedBookings:
+                type: integer
+              noShowCount:
+                type: integer
+              totalCapacitySlots:
+                type: integer
+              occupancyRatePercent:
+                type: number
+        hourlyDistribution:
+          type: array
+          items:
+            type: object
+            properties:
+              hour:
+                type: string
+              count:
+                type: integer
+        peakHours:
+          type: array
+          items:
+            type: object
+            properties:
+              hour:
+                type: string
+              count:
+                type: integer
+
+paths:
+  /health:
+    get:
+      summary: Verificare stare server
+      tags: [System]
+      responses:
+        "200":
+          description: Server activ
+
+  /api/v1/auth/login:
+    post:
+      summary: Autentificare instituțională USV (email + parolă bcrypt)
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        "200":
+          description: Autentificare reușită
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        "400":
+          description: Email sau parolă lipsă
+        "401":
+          description: Parolă incorectă
+        "403":
+          description: Domeniu neinstituțional sau cont suspendat
+        "404":
+          description: Utilizator inexistent
+
+  /api/v1/auth/users:
+    get:
+      summary: Listare utilizatori (ADMIN)
+      tags: [Auth]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Lista utilizatorilor (fără hash parolă)
+        "403":
+          description: Acces restricționat
+
+  /api/v1/facilities:
+    get:
+      summary: Listare facilități sportive
+      tags: [Facilities]
+      responses:
+        "200":
+          description: Lista facilităților
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Facility'
+    post:
+      summary: Creare facilitate sportivă cu 91 sloturi standard (ADMIN)
+      tags: [Facilities]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, type]
+              properties:
+                name:
+                  type: string
+                type:
+                  type: string
+                  enum: [FOOTBALL, TENNIS, POOL, FITNESS]
+                maxCapacity:
+                  type: integer
+                  minimum: 1
+                isExclusive:
+                  type: boolean
+      responses:
+        "201":
+          description: Facilitate creată
+        "400":
+          description: Date invalide
+
+  /api/v1/facilities/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Detalii facilitate după ID
+      tags: [Facilities]
+      responses:
+        "200":
+          description: Facilitate găsită
+        "404":
+          description: Facilitate negăsită
+    put:
+      summary: Actualizare facilitate (ADMIN)
+      tags: [Facilities]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Facilitate actualizată
+    delete:
+      summary: Ștergere facilitate (ADMIN)
+      tags: [Facilities]
+      security:
+        - bearerAuth: []
+      responses:
+        "204":
+          description: Facilitate ștearsă
+
+  /api/v1/facilities/{id}/slots:
+    get:
+      summary: Sloturile unei facilități pentru o zi
+      tags: [Facilities]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: date
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: Lista sloturilor
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FacilitySlot'
+
+  /api/v1/facilities/{id}/weekly-slots:
+    get:
+      summary: Sloturile unei facilități pentru 1–7 date
+      tags: [Facilities]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: dates
+          in: query
+          required: true
+          description: Date YYYY-MM-DD separate prin virgulă (1–7 valori)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Lista sloturilor săptămânale
+
+  /api/v1/bookings/my:
+    get:
+      summary: Rezervările utilizatorului curent (sau toate pentru ADMIN)
+      tags: [Bookings]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Lista rezervărilor
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Booking'
+
+  /api/v1/bookings:
+    get:
+      summary: Toate rezervările din campus (ADMIN)
+      tags: [Bookings]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Lista completă a rezervărilor
+    post:
+      summary: Creare rezervare (STUDENT, maxim 2 active)
+      tags: [Bookings]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SlotSelectionRequest'
+      responses:
+        "201":
+          description: Rezervare creată cu PIN și qrPayload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Booking'
+        "403":
+          description: Cont suspendat sau 2 penalizări active
+        "409":
+          description: Slot ocupat, trecut, didactic, mentenanță sau cotă depășită
+
+  /api/v1/bookings/check-in:
+    post:
+      summary: Validare prezență prin PIN sau cod QR în fereastra ±15 min (ADMIN)
+      tags: [Bookings]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [pinCode]
+                  properties:
+                    pinCode:
+                      type: string
+                      pattern: '^\d{4}$'
+                - type: object
+                  required: [qrPayload]
+                  properties:
+                    qrPayload:
+                      type: string
+                      example: "CSB-USV:9a1b2c3d-1111-4a2b-8c3d-000000000001:4821"
+      responses:
+        "200":
+          description: Rezervare validată (`CHECKED_IN`)
+        "400":
+          description: Format PIN sau QR invalid
+        "404":
+          description: PIN/QR inexistent sau deja validat
+        "409":
+          description: În afara ferestrei de check-in (±15 min)
+
+  /api/v1/bookings/{id}/cancel:
+    patch:
+      summary: Anulare rezervare CONFIRMED (proprietar sau ADMIN)
+      tags: [Bookings]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Rezervare anulată
+        "403":
+          description: Nu aparține utilizatorului
+        "409":
+          description: Rezervarea este deja CHECKED_IN sau procesată
+    post:
+      summary: Alias pentru PATCH /api/v1/bookings/{id}/cancel
+      tags: [Bookings]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Rezervare anulată
+
+  /api/v1/bookings/{id}/no-show:
+    post:
+      summary: Marcare No-Show după +15 min (ADMIN)
+      tags: [Bookings]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Marcat No-Show și înregistrată penalizarea (30 zile)
+        "409":
+          description: Nu au trecut 15 minute sau status invalid
+
+  /api/v1/bookings/auto-cancel-sweep:
+    post:
+      summary: Declanșare manuală procesare No-Show și remindere 2h (ADMIN)
+      tags: [Bookings]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Număr rezervări procesate și remindere trimise
+
+  /api/v1/academic-blocks:
+    get:
+      summary: Listare blocaje didactice recurente
+      tags: [AcademicBlocks]
+      responses:
+        "200":
+          description: Lista blocajelor didactice
+    post:
+      summary: Creare blocaj didactic (PROFESSOR, ADMIN)
+      tags: [AcademicBlocks]
+      security:
+        - bearerAuth: []
+      responses:
+        "201":
+          description: Blocaj creat și rezervări conflictuale anulate
+
+  /api/v1/academic-blocks/{id}:
+    delete:
+      summary: Ștergere blocaj didactic (proprietar PROFESSOR sau ADMIN)
+      tags: [AcademicBlocks]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Blocaj șters
+
+  /api/v1/waitlist/my:
+    get:
+      summary: Intrările proprii în lista de așteptare (sau toate pentru ADMIN)
+      tags: [Waitlist]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Lista intrărilor
+
+  /api/v1/waitlist:
+    get:
+      summary: Toate intrările waitlist (ADMIN)
+      tags: [Waitlist]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Lista completă waitlist
+    post:
+      summary: Înscriere în lista de așteptare pe slot ocupat (STUDENT)
+      tags: [Waitlist]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SlotSelectionRequest'
+      responses:
+        "201":
+          description: Înscris cu poziția FIFO
+
+  /api/v1/waitlist/{id}:
+    delete:
+      summary: Părăsire listă de așteptare și renumerotare FIFO (proprietar sau ADMIN)
+      tags: [Waitlist]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Intrare eliminată
+        "403":
+          description: Nu aparține utilizatorului
+
+  /api/v1/penalties:
+    get:
+      summary: Penalizările active (neexpirate) ale utilizatorului (sau toate pentru ADMIN)
+      tags: [Penalties]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Lista penalizărilor active
+
+  /api/v1/maintenance:
+    get:
+      summary: Listare blocaje de mentenanță
+      tags: [Maintenance]
+      parameters:
+        - name: facilityId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Lista blocajelor de mentenanță
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MaintenanceBlock'
+    post:
+      summary: Creare blocaj de mentenanță și auto-anulare rezervări (ADMIN)
+      tags: [Maintenance]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [facilityId, reason, startDate, endDate]
+              properties:
+                facilityId:
+                  type: string
+                  format: uuid
+                reason:
+                  type: string
+                  maxLength: 200
+                startDate:
+                  type: string
+                  format: date
+                endDate:
+                  type: string
+                  format: date
+                startTime:
+                  type: string
+                  default: "08:00"
+                endTime:
+                  type: string
+                  default: "21:00"
+      responses:
+        "201":
+          description: Blocaj mentenanță creat (include cancelledBookingsCount și expiredWaitlistCount)
+        "409":
+          description: Interval suprapus cu alt blocaj de mentenanță
+
+  /api/v1/maintenance/{id}:
+    delete:
+      summary: Ștergere blocaj de mentenanță (ADMIN)
+      tags: [Maintenance]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Blocaj șters
+
+  /api/v1/notifications/my:
+    get:
+      summary: Ultimele 50 notificări ale utilizatorului curent + unreadCount
+      tags: [Notifications]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: unreadOnly
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Lista notificărilor și numărul de necitite
+
+  /api/v1/notifications/read-all:
+    patch:
+      summary: Marchează toate notificările utilizatorului curent ca citite
+      tags: [Notifications]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Număr notificări actualizate
+
+  /api/v1/notifications/{id}/read:
+    patch:
+      summary: Marchează o notificare ca citită
+      tags: [Notifications]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Notificare marcată ca citită
+        "403":
+          description: Aparține altui utilizator
+
+  /api/v1/stats/overview:
+    get:
+      summary: Statistici ocupare, ore de vârf și rată No-Show (ADMIN)
+      tags: [Stats]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: Rezumat statistici
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatsOverview'
+
+  /api/v1/stats/export.csv:
+    get:
+      summary: Export CSV statistici cu BOM UTF-8 (ADMIN)
+      tags: [Stats]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date
+      responses:
+        "200":
+          description: Fișier CSV descărcabil
+          content:
+            text/csv:
+              schema:
+                type: string
