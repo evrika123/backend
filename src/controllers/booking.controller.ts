@@ -12,7 +12,7 @@ import {
   parseBookingDate,
   UUID_REGEX,
 } from '../services/booking.service';
-import { checkInByPin } from '../services/checkin.service';
+import { checkInByPin, parseQrCheckInPayload } from '../services/checkin.service';
 import { notifyBookingCancelled, notifyBookingConfirmed } from '../services/notification.service';
 import { markNoShow } from '../services/penalty.service';
 
@@ -60,6 +60,7 @@ const mapBooking = (booking: {
   bookingDate: formatDate(booking.booking_date),
   status: booking.status,
   pinCode: booking.pin_code,
+  qrPayload: booking.status === 'CONFIRMED' ? `CSB-USV:${booking.id}:${booking.pin_code}` : null,
   checkInAt: booking.check_in_at?.toISOString() ?? null,
   createdAt: booking.created_at?.toISOString() ?? null,
 });
@@ -215,7 +216,17 @@ export const leaveWaitlistController = async (req: Request, res: Response): Prom
 
 export const checkInWithPin = async (req: Request, res: Response): Promise<Response> => {
   try {
-    const { pinCode } = req.body as { pinCode?: unknown };
+    const { pinCode, qrPayload } = req.body as { pinCode?: unknown; qrPayload?: unknown };
+    if (qrPayload !== undefined) {
+      if (typeof qrPayload !== 'string' || !qrPayload.trim()) {
+        return res.status(400).json({ error: 'Codul QR nu are un format valid (CSB-USV:<id>:<PIN>).' });
+      }
+      const parsed = parseQrCheckInPayload(qrPayload);
+      if (!parsed) {
+        return res.status(400).json({ error: 'Codul QR nu are un format valid (CSB-USV:<id>:<PIN>).' });
+      }
+      return res.status(200).json(mapBooking(await checkInByPin(parsed.pinCode, parsed.bookingId)));
+    }
     if (typeof pinCode !== 'string' || !/^\d{4}$/.test(pinCode)) {
       return res.status(400).json({ error: 'Codul PIN trebuie să conțină exact patru cifre.' });
     }
