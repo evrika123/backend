@@ -8,7 +8,7 @@ import {
   promoteWaitlist,
   UUID_REGEX,
 } from './booking.service';
-import { notifyNoShowPenalty } from './notification.service';
+import { notifyNoShowPenalty, notifyWaitlistPromotion } from './notification.service';
 
 export const markNoShow = async (
   bookingId: string,
@@ -94,6 +94,12 @@ export const markNoShow = async (
     activeStrikes: outcome.activeStrikes,
     suspendedUntil: outcome.suspendedUntil,
   });
-  // TODO(KAN-40): apelează notifyWaitlistPromotion pentru fiecare element din outcome.promoted (task Rebeca)
+  if (outcome.promoted.length > 0) {
+    await Promise.all(
+      outcome.promoted.map((item) =>
+        notifyWaitlistPromotion({ ...item, recipientEmail: item.userEmail }),
+      ),
+    );
+  }
   return { success: true, promoted: outcome.promoted };
 };
