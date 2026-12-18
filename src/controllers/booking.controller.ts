@@ -13,7 +13,11 @@ import {
   UUID_REGEX,
 } from '../services/booking.service';
 import { checkInByPin, parseQrCheckInPayload } from '../services/checkin.service';
-import { notifyBookingCancelled, notifyBookingConfirmed } from '../services/notification.service';
+import {
+  notifyBookingCancelled,
+  notifyBookingConfirmed,
+  notifyWaitlistPromotion,
+} from '../services/notification.service';
 import { markNoShow } from '../services/penalty.service';
 
 const formatHour = (time: Date): string => time.toISOString().slice(11, 16);
@@ -416,8 +420,21 @@ export const cancelBookingController = async (req: Request, res: Response): Prom
       hour: result.booking.hour,
       reason: result.cancelledByRole === 'ADMIN' ? 'anulată de administrator' : 'anulată de tine',
     });
-    // TODO(KAN-40): apelează notifyWaitlistPromotion pentru fiecare element din result.promoted (task Rebeca)
-    void result.promoted;
+    if (result.promoted.length > 0) {
+      await Promise.all(
+        result.promoted.map((item) =>
+          notifyWaitlistPromotion({
+            userId: item.userId,
+            recipientEmail: item.userEmail,
+            bookingId: item.bookingId,
+            facilityName: item.facilityName,
+            bookingDate: item.bookingDate,
+            hour: item.hour,
+            pinCode: item.pinCode,
+          }),
+        ),
+      );
+    }
     return res.status(200).json({ success: true });
   } catch (error) {
     return sendError(res, error, 'Eroare cancelBooking');
